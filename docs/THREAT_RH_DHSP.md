@@ -147,8 +147,10 @@ scheme before all four items are in hand, that will be labelled as a
   `(2m-1)^{mk} 2^{s+2mt} ≤ C(N,k)^m` for some `m ≥ 1`. At 5% storage and
   `t = 128`, that is about 70 key positions for broadcasts of `10^4` to
   `10^6` bits. Check each parameter set with `scripts/bsm_params.py`, because
-  small `N` fails: one stored bit always gets `1/C(N,k)`. Multi-bit
-  messages and key expansion are not yet proved (Vadhan 2004 is the
-  target).
+  small `N` fails: one stored bit always gets `1/C(N,k)`. Multi-bit messages
+  are proved with independent keys per bit (`PSIC/BoundedStorageMulti.lean`,
+  advantage `≤ ℓ · 2^{-t}`). That key is longer than the message, so it
+  is not yet a substitute for a short-key cipher. Key expansion via a local
+  extractor (Vadhan 2004) is not yet proved.
 * **Symmetric layer:** AES-256 or SHAKE256 with doubled security margins
   (Grover), plus Wegman–Carter MACs where a one-time key is available.

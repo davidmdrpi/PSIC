@@ -110,6 +110,13 @@ trust.
   scheme's own list-key `enc` (XOR folded over a repetition-free list)
   computes the finite-set pad, so all of the above applies to it
   (`list_advantage_le_of_params`).
+* `BoundedStorageMulti.multiAdvantage_le_of_params` (**multi-bit BSM**): an
+  `ℓ`-bit message uses `ℓ` independent `k`-subset keys on the same
+  broadcast, with all keys disclosed after storage. If
+  `(2m-1)^{mk} 2^{s + ℓ + 2mt} ≤ C(N,k)^m` for some `m ≥ 1`, then every
+  distinguisher has advantage `≤ ℓ · 2^{-t}` on every pair of messages. The
+  proof is a hybrid argument: each step is a one-bit game whose adversary
+  also stores the other `ℓ` pads (`step_eq`).
 * `Walsh.bent_flat` and `Walsh.parity_spike`: small Fourier spectra,
   checked by the kernel, showing the difference between a linear function
   (one spike that Fourier methods find) and a bent function (flat).
@@ -156,15 +163,30 @@ adversary that has proved RH and solved the dihedral HSP.
    | 10,000 | 500 | 66 | Smallest certified `k` (with `m = 4`) |
    | 100,000 | 5,000 | 68 | Smallest certified `k` (with `m = 41`) |
    | 1,000,000 | 50,000 | 68 | Smallest certified `k` (with `m = 428`) |
+   | 10,000,000 | 500,000 | 68 | Smallest certified `k` (with `m = 4304`) |
 
    So over this range a key of about 70 positions suffices at 5% storage.
+   The script's search over `m` stops at a proved bound beyond which the
+   condition only gets worse, so the reported `k` are minima.
    That is the short-key regime, but it must be checked per parameter set.
    Asymptotically, relaxing `2m - 1` to `2m` puts the optimum at
    `m ≈ s ln 2 / k`, which gives `adv ≈ (2e ln 2 · s/N)^{k/2}` for large `N`.
 
-   **Next:** multi-bit messages (independent keys per bit, or a proved
-   local extractor for a specified sampler, Vadhan 2004). Key expansion is
-   not claimed until then.
+   **Multi-bit (done):** independent keys per bit, with a factor `ℓ` in the
+   advantage and `ℓ` extra bits in the storage term
+   (`BoundedStorageMulti`). Example from `scripts/bsm_params.py`: a 256-bit
+   message at 5% storage with total advantage `≤ 2^{-128}` (per-bit
+   `t = 136`) needs about 72 positions per bit for `N` between `10^5` and
+   `10^7`.
+
+   **Caveat: no key-length advantage yet.** With independent keys, the key is
+   `ℓ · k · log₂ N` bits, which is *longer* than the message. A one-time pad
+   would use less key. What the BSM proof buys so far is security of a
+   key that is drawn once and kept, against an adversary who cannot store
+   the broadcast. The practical point of BSM, a short key expanded into a
+   long pad, needs a **local extractor**: one sampled key set and a
+   seeded extractor producing many bits (Vadhan 2004). That is the next
+   step, and key expansion is not claimed until it is proved.
 3. Merkle puzzles and the Barak–Mahmoody quadratic-gap optimality result
    in the random-oracle model.
 4. Information-theoretic MACs (Wegman–Carter) with universal hashing.

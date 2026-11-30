@@ -13,3 +13,4 @@ import PSIC.BoundedStorageLevelK
 import PSIC.BoundedStorageHC
 import PSIC.Hypercontractivity
 import PSIC.BoundedStorageBridge
+import PSIC.BoundedStorageMulti
