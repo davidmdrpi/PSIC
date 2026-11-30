@@ -1,2 +1,113 @@
-# PSIC
-PSIC, post super intelligence cryptography. Modeled after the goals of PQC, the goal here is to find a class of NP-hard mathematical problems that even a superintelligence couldn't solve in case it does solve: factorization, lattices, graph isomorphism, isogeny path-finding, learning with errors, and other NP-intermediate alternatives.
+# PSIC: Post-Superintelligence Cryptography
+
+Post-quantum cryptography (PQC) asks which problems stay hard for an
+adversary with a large quantum computer. **PSIC** asks a harder question:
+what security survives an adversary that can find *any algorithm that
+exists*?
+
+Against that adversary, "no one has found a fast algorithm" is worth
+nothing. Prime factorization, discrete log, graph isomorphism, lattices,
+learning parity with noise and isogeny path-finding are all problems whose
+hardness is a belief, not a theorem. A superintelligence might find the
+algorithm we missed, or a proof that one exists.
+
+PSIC is a Lean 4 project that separates claims that hold against **every**
+algorithm, and are machine-checked here, from claims that are only
+conjectures.
+
+## Why "find an NP-hard problem" is not enough
+
+The natural plan is to build on NP-hard problems, since a fast algorithm
+for one would give P = NP. Three known facts block that plan:
+
+1. **Worst case is not average case.** Cryptography needs instances that
+   are hard *on average*, for keys sampled at random. NP-hardness only
+   says *some* instances are hard. Merkle–Hellman knapsack was built on
+   NP-complete subset sum and was broken in 1982, because its instances
+   were easy.
+2. **Known barriers.** Brassard (1979), Bogdanov–Trevisan (2003) and
+   Akavia–Goldreich–Goldwasser–Moshkovitz (2006) show that, under standard
+   complexity assumptions, one-way functions cannot be based on NP-hardness
+   through the usual (non-adaptive) kinds of reduction.
+3. **No lower bounds.** No super-polynomial lower bound is known for any
+   NP problem against general circuits. Even a proof of P ≠ NP would not
+   by itself give cryptography (Impagliazzo's "five worlds").
+
+Also, most of the problems listed above are believed **not** to be
+NP-hard. Factoring and discrete log lie in NP ∩ coNP. Graph isomorphism is
+in coAM and has a quasipolynomial algorithm (Babai). The lattice
+approximation factors that LWE security reduces to lie in NP ∩ coNP
+(Aharonov–Regev). That is part of why they are useful for cryptography:
+they have structure. It is also why they are attackable.
+
+## The tiers
+
+| Tier | Guarantee | Holds against superintelligence? | In this repo |
+|---|---|---|---|
+| 0 | Information-theoretic (one-time pad, secret sharing) | **Yes, proved** | `PSIC/OneTimePad.lean`, `PSIC/SecretSharing.lean` |
+| 1 | Query and oracle lower bounds | **Yes, within the model** | `PSIC/QueryLowerBound.lean` |
+| 2 | Physical bounds (energy, time, storage of the universe) | **Yes, given physics** | `PSIC/PhysicalBounds.lean` |
+| 3 | Computational conjectures (lattices, codes, isogenies, MQ, ...) | Unknown | `PSIC/Problems.lean`, [`docs/CANDIDATES.md`](docs/CANDIDATES.md) |
+
+PSIC aims to push as much of a real protocol as possible into Tiers 0–2
+and to treat Tier 3 as a diversified portfolio, never as a single point of
+trust.
+
+## What is proved so far
+
+* `OneTimePad.perfect_secrecy`: for every message and ciphertext there is
+  exactly one key, so the ciphertext carries no information about the
+  message.
+* `SecretSharing.share₂_hiding`: a single XOR share reveals nothing about
+  the secret.
+* `QueryLowerBound.search_lower_bound`: **every** deterministic adaptive
+  algorithm that makes fewer than `N` queries fails at unstructured search
+  on some instance. The statement ranges over all algorithms, so a better
+  one cannot exist.
+* `PhysicalBounds.no_physical_adversary_solves_search`: with Lloyd's bound
+  on the operations the universe can perform (≈10¹²⁰ < 2⁴⁰⁰), no adversary
+  completes black-box search over 2⁵¹² keys.
+* `Walsh.bent_flat` and `Walsh.parity_spike`: small Fourier spectra,
+  checked by the kernel, showing the difference between a linear function
+  (one spike that Fourier methods find) and a bent function (flat).
+* `Problems`: exact NP verifiers for subset sum, LPN and graph isomorphism,
+  plus a catalog with `catalog_all_conditional`.
+
+No `sorry` and no axioms beyond Lean's core.
+
+## Fourier methods
+
+Fourier analysis is the main tool for *breaking* structured problems.
+Quantum Fourier sampling solves every abelian hidden-subgroup problem,
+which is exactly why Shor breaks factoring and discrete log. PSIC uses it
+the other way round, as a design criterion: look for problems whose hidden
+symmetry is non-abelian or whose spectrum is flat. See
+[`docs/FOURIER.md`](docs/FOURIER.md).
+
+## Roadmap
+
+1. Quantum query lower bound for search (BBBV, Ω(√N)) in the
+   query-operator model.
+2. Bounded-storage-model encryption (Maurer; Aumann–Ding–Rabin):
+   unconditional security when the adversary's *memory* is bounded. This
+   is the most promising Tier 2 primitive for real key exchange.
+3. Merkle puzzles and the Barak–Mahmoody quadratic-gap optimality result
+   in the random-oracle model.
+4. Information-theoretic MACs (Wegman–Carter) with universal hashing.
+5. Probability-level statements (uniform distributions via Mathlib) to
+   replace the current counting-style statements.
+6. Spectral-flatness results: Parseval, and the bound `max |W_f| ≥ 2^{n/2}`
+   with equality exactly for bent functions.
+
+## Build
+
+```bash
+lake build
+```
+
+The Lean version is pinned in `lean-toolchain`. CI builds on every push
+(`.github/workflows/lean.yml`).
+
+## License
+
+MIT. See `LICENSE`.
