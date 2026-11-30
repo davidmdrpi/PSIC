@@ -77,16 +77,27 @@ upper bounds. Deployed parameters need a separate cost estimate.
 | Date | Claim | Source | Status | Affected problem | Concrete-cost evidence |
 |---|---|---|---|---|---|
 | 2026-11-20 | Lean proof of RH and GRH for Dirichlet L-functions, AI-assisted | [Lean community post](https://leanprover-community.github.io/blog/posts/riemann-hypothesis/), [verification page](https://math.mit.edu/~drew/grh/) | Reported in review issue #1. **Not verified by PSIC** (hosts unreachable from the build environment) | GRH-conditional algorithms become unconditional (`FOURIER.md`) | None by itself; a theorem, not an attack |
-| 2026-11-25 | Unconditional Las Vegas factoring in expected time `L_N[1/3, 105]`, by Cogentic (Google Research) | [Manuscript README](https://github.com/google-research/google-research/blob/master/cogentic_research_papers/integer_factorization/README.md) | README read by PSIC: it states the claim and that a Lean 4 formalization "will be released in a companion submission". Not peer reviewed, formalization not yet public | Factoring (RSA): new *rigorous* asymptotic upper bound | Heuristic NFS has constant `(64/9)^{1/3} ≈ 1.92`. At RSA-2048, `(ln N)^{1/3}(ln ln N)^{2/3} ≈ 42`, so `L[1/3, 105] ≈ e^{4400}` against NFS `≈ e^{81}`. No practical change. RSA was already excluded (Shor) |
+| 2026-11-25 | Unconditional Las Vegas factoring in expected time `L_N[1/3, 105]`, by Cogentic (Google Research) | [Manuscript README](https://github.com/google-research/google-research/blob/master/cogentic_research_papers/integer_factorization/README.md) | README read by PSIC: it states the claim and that a Lean 4 formalization "will be released in a companion submission". Not peer reviewed, formalization not yet public | Factoring (RSA): new *rigorous* asymptotic upper bound | The constant 105 is defined by a **limsup** as `N → ∞`, so the claim gives no finite-size runtime and no operation count at RSA-2048. *Illustrative leading terms only:* substituting `(ln N)^{1/3}(ln ln N)^{2/3} ≈ 42` gives `e^{4400}` for `c = 105` and `e^{81}` for the heuristic NFS constant `(64/9)^{1/3} ≈ 1.92`. These are not cost estimates. RSA was already excluded (Shor) |
 | 2026-10 | Deterministic #k-SAT in `2^{O_k(n log log n/√log n)}`, refuting ETH (OpenAI preprint, as described) | [OpenAI post](https://openai.com/index/building-scientific-understanding-with-academic-communities/); analysis [arXiv:2611.00517](https://arxiv.org/abs/2611.00517) | Primary source not verified by PSIC (host unreachable). The arXiv analysis, read by PSIC, says the preprint states no constants | Asymptotic fixed-width SAT; any scheme whose security is argued via ETH | arXiv:2611.00517: the bound beats `2^n` only beyond `n ≈ 10^32` for hidden constant `C = 2` (`10^126` for `C = 3`). Applying it to a scheme needs the encoded instance size at the deployed parameters |
-| Forthcoming (announced 2026-11-30) | *Quasi-polynomial quantum algorithms for integral lattices and module lattices of small rank over power-of-two cyclotomic rings* | Title reported to PSIC by the repository owner. No preprint found on arXiv (searched 2026-11-30) | **Announced, unread, unverified** | Module lattices over `Z[x]/(x^n + 1)`, `n` a power of two: the ring behind ML-KEM and ML-DSA (`n = 256`, module rank 2–5) and Falcon (rank 2, NTRU) | Unknown until the paper appears. See "Pending lattice result" below for what would decide the impact |
+| Forthcoming (announced 2026-11-30) | *Quasi-polynomial quantum algorithms for integral lattices and module lattices of small rank over power-of-two cyclotomic rings* | Title reported to PSIC by the repository owner. No preprint found on arXiv (searched 2026-11-30) | **Announced, unread, unverified** | Module lattices over `Z[x]/(x^n + 1)`, `n` a power of two: the rings behind ML-KEM, ML-DSA (`n = 256`) and Falcon (`n = 512, 1024`). Parameters in the table below | Unknown until the paper appears. See "Pending lattice result" below for what would decide the impact |
 
 ### Pending lattice result: what decides its impact
 
 If the forthcoming paper delivers what its title says, it is the most
-directly relevant result in this table. ML-KEM and ML-DSA use module rank
-2–5 over exactly these rings. Its impact depends on details the title
-does not settle:
+directly relevant result in this table. The affected schemes use these
+rings with the following published parameters:
+
+| Family | Ring degree `n` | Published dimensions |
+|---|---:|---|
+| ML-KEM-512 / 768 / 1024 (FIPS 203, Table 2) | 256 | Module rank 2 / 3 / 4 |
+| ML-DSA-44 / 65 / 87 (FIPS 204, Table 1) | 256 | Public matrix `(k, ℓ)` = (4,4) / (6,5) / (8,7) |
+| Falcon-512 / 1024 (spec, Table 3.3) | 512 / 1024 | Rank-two NTRU lattice over the ring |
+
+The rank of the lattice an attack actually works in (for example, the
+embedding lattice of an MLWE or MSIS instance) is **not** the same as these
+specification dimensions. It must be recorded separately, for each
+scheme and attack, once the paper's theorem is known. Its impact depends
+on details the title does not settle:
 
 1. **Which problem.** Exact SVP, approximate SVP, BDD or unique-SVP, and
    with what approximation factor. Attacks on Module-LWE embed an instance
@@ -100,13 +111,27 @@ does not settle:
 3. **Modulus and structure.** Does it apply to the q-ary module lattices
    used by the schemes, or only to "integral" lattices in a narrower sense?
 4. **Concrete cost.** Quasi-polynomial `2^{(log n)^c}` with its constants,
-   and the qubit and gate counts at `n = 256`.
+   and qubit and gate counts at `n = 256` (ML-KEM, ML-DSA) and
+   `n = 512, 1024` (Falcon).
 
-**Interim policy.** No PSIC rating changes on a title alone. Lattices are
-already downgraded under the RH/DHSP scenario, and the recommended stack
-below does not depend on lattices. If the paper confirms polynomial-factor
-BDD / unique-SVP for constant-rank modules over power-of-two cyclotomics,
-ML-KEM, ML-DSA and Falcon move to "excluded", alongside RSA under Shor.
+**Interim policy.** No PSIC rating changes on a title alone. Module and
+ring lattices stay **on watch**. Lattices are already downgraded under the
+RH/DHSP scenario, and the recommended stack below does not depend on
+lattices.
+
+**Rating changes are made per scheme, not per family.** A change for
+ML-KEM, ML-DSA or Falcon requires, for that scheme:
+1. the parameter set;
+2. the security goal (IND-CCA for ML-KEM, EUF-CMA for ML-DSA and Falcon);
+3. the applicable theorem, with its promises (problem, approximation
+   factor, rank, modulus) matched to the lattice that attacks on that goal
+   use;
+4. a resource estimate at that parameter set.
+
+A result can lower confidence in an asymptotic assumption while leaving
+security at a deployed parameter set unresolved. If PSIC ever excludes a
+scheme before all four items are in hand, that will be labelled as a
+**conservative project policy**, not as a demonstrated break.
 
 ## Recommended trapdoor-free stack
 
@@ -115,14 +140,15 @@ ML-KEM, ML-DSA and Falcon move to "excluded", alongside RSA under Shor.
 * **Key exchange:** a hybrid of plain-LPN or HQC encryption **and** an
   unconditional channel, so the session keys survive even if every Tier 3
   assumption falls. Today that channel means physically distributed pads,
-  or bounded-storage encryption **within the proved range**. Unconditionally,
-  `PSIC/BoundedStorageLevelK.lean` gives `adv ≤ 3^{k/2} 2^{s/4}/√C(N,k)`.
-  The key must still grow linearly with the adversary's storage. The
-  short-key regime (`k = O(t)` positions at storage `γN`, `γ ≲ 0.26`) is
-  proved only **conditionally** on the hypercontractive inequality `HC(m)`
-  (`PSIC/BoundedStorageHC.lean`). That is a known theorem, but it is not
-  yet formalized here. BSM *key expansion* is not claimed until `HC(m)` is
-  proved and the sampler is matched to a published local-extractor
-  theorem (Vadhan 2004).
+  or bounded-storage encryption. For **one message bit**, PSIC now proves
+  the short-key regime unconditionally (`PSIC/Hypercontractivity.lean`,
+  transported to the scheme's `enc` in `PSIC/BoundedStorageBridge.lean`).
+  Advantage `≤ 2^{-t}` holds whenever
+  `(2m-1)^{mk} 2^{s+2mt} ≤ C(N,k)^m` for some `m ≥ 1`. At 5% storage and
+  `t = 128`, that is about 70 key positions for broadcasts of `10^4` to
+  `10^6` bits. Check each parameter set with `scripts/bsm_params.py`, because
+  small `N` fails: one stored bit always gets `1/C(N,k)`. Multi-bit
+  messages and key expansion are not yet proved (Vadhan 2004 is the
+  target).
 * **Symmetric layer:** AES-256 or SHAKE256 with doubled security margins
   (Grover), plus Wegman–Carter MACs where a one-time key is available.

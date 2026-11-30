@@ -55,7 +55,7 @@ unconditional. Each needs the hypothesis named precisely:
 |---|---|---|
 | Miller's deterministic primality test | GRH for Dirichlet L-functions (quadratic characters suffice) | Yes. AKS was already unconditional. |
 | Ankeny: least quadratic non-residue `O(log² p)` | GRH for Dirichlet L-functions | Yes |
-| Class groups of imaginary quadratic fields (Hafner–McCurley, Buchmann) | GRH for the Dedekind zeta of `Q(√-d)`, which equals `ζ(s) · L(s, χ_d)` | Yes, by that factorization. Relevant to CSIDH. |
+| Class groups of imaginary quadratic fields (Hafner–McCurley, Buchmann) | The generator bounds (small prime ideals generate the class group) can use Hecke L-functions of nontrivial class-group characters, not only the Dedekind zeta `ζ_K = ζ(s) · L(s, χ_d)` | **Unverified at the algorithm level.** Dirichlet GRH gives RH for `ζ_K`, but the generator and runtime theorems of each variant must be matched to their exact hypotheses. Relevant to CSIDH. |
 | Isogeny path-finding ⇔ endomorphism ring (Wesolowski 2022) | GRH as stated in the paper | Check the paper's exact form before relying on it |
 | Rigorous Sieves for factoring / discrete log | Varies by paper | Check case by case |
 

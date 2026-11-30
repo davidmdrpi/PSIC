@@ -55,7 +55,7 @@ the stronger regime of Aumann–Ding–Rabin and Vadhan (storage `s = γN` with
 a short key of `k = O(t)` positions). That regime needs the Fourier
 level-`k` inequality (hypercontractivity) or a local-extractor analysis.
 See `PSIC.BoundedStorageLevelK` (Bonami step, unconditional) and
-`PSIC.BoundedStorageHC` (short-key regime, conditional on hypercontractivity).
+`PSIC.BoundedStorageHC` and `PSIC.Hypercontractivity` (short-key regime, unconditional).
 
 ## Proof outline
 

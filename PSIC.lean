@@ -11,3 +11,5 @@ import PSIC.SearchProbability
 import PSIC.Bonami
 import PSIC.BoundedStorageLevelK
 import PSIC.BoundedStorageHC
+import PSIC.Hypercontractivity
+import PSIC.BoundedStorageBridge

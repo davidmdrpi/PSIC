@@ -11,10 +11,10 @@ analytic input: the even-moment hypercontractive inequality on `{0,1}^N`.
     HC(m):   E[f^{2m}] ≤ (2m-1)^{mk} · E[f²]^m     for every f of degree ≤ k.
 
 `HC(m)` is a known theorem (Bonami 1970; Beckner; see O'Donnell, *Analysis
-of Boolean Functions*, Thm. 9.21). It is **not assumed as an axiom**: it
-appears as an explicit hypothesis `Hypercontractive m`, and every result
-below is stated conditionally on it. `hypercontractive_two` proves `HC(2)`
-from Bonami's lemma, so the `m = 2` instances are unconditional.
+of Boolean Functions*, Thm. 9.21). Here it appears as an explicit hypothesis
+`Hypercontractive m`, never as an axiom. It is **discharged for every
+`m ≥ 1`** by `PSIC.Hypercontractivity.hypercontractive`. `hypercontractive_two`
+gives the `m = 2` case directly from Bonami's lemma.
 
 ## Results
 
@@ -28,16 +28,16 @@ from Bonami's lemma, so the `m = 2` instances are unconditional.
 ## Why this is the short-key regime
 
 With `s` stored bits, `advantage ≤ (2m-1)^{k/2} · 2^{s/(2m)} / √C(N,k)`.
-Since `C(N,k) ≥ (N/k)^k`, choosing `2m ≈ s ln 2 / k` gives roughly
+The exact condition for `advantage ≤ 2^{-t}` is
+`(2m-1)^{mk} 2^{s + 2mt} ≤ C(N,k)^m` for some integer `m ≥ 1`
+(`Hypercontractivity.advantage_le_of_params`). For large `N`, relaxing
+`2m - 1` to `2m` and using `C(N,k) ≥ (N/k)^k`, the optimum is at
+`m ≈ s ln 2 / k`. That gives `advantage ≈ (2e ln 2 · s/N)^{k/2}`, which is
+`2^{-Ω(k)}` at storage fraction `s/N` below a constant. The condition is
+not independent of `N`: one stored bit always achieves `1/C(N,k)`.
 
-    advantage ≲ (c · s / N)^{k/2}
-
-for an absolute constant `c` (about `2e ln 2` before the `C(N,k)` estimate).
-For storage `s = γN` with `γ` below a constant, this is `2^{-Ω(k)}`,
-**independent of how `k` compares with `s`**. So a short key of `k = O(t)`
-positions suffices for advantage `2^{-t}`. The parameter `m` must grow
-with `s/k`. Hence the full regime needs `HC(m)` for all `m`, and that is
-the remaining formalization task.
+`HC(m)` is proved for every `m ≥ 1` in `PSIC.Hypercontractivity`. `HC(0)` is
+false in this normalization, so the consuming theorems require `1 ≤ m`.
 
 The full-subset counterexample (`full_key_breaks`, `k = N`) is consistent:
 there `C(N,N) = 1` and the bound is vacuous.

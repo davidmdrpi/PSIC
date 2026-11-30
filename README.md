@@ -95,11 +95,21 @@ trust.
   `advantage_pow_four_le` is `adv⁴ ≤ 9^k |states| / C(N,k)²`, i.e.
   `adv ≤ 3^{k/2} 2^{s/4}/√C(N,k)`. This halves the storage exponent of the
   Parseval bound.
-* `BoundedStorageHC.advantage_pow_le` (**short-key reduction**): assuming
-  the even-moment hypercontractive inequality `HC(m)` (a known theorem,
-  taken as an explicit hypothesis, not an axiom),
-  `adv^{2m} ≤ (2m-1)^{mk} |states| / C(N,k)^m`. `HC(2)` is proved
-  (`hypercontractive_two`), so the `m = 2` case is unconditional.
+* `Hypercontractivity.hypercontractive` (**hypercontractivity `HC(m)` for every
+  `m ≥ 1`**): `E[f^{2m}] ≤ (2m-1)^{mk} E[f²]^m` for every `f` of degree
+  `≤ k`. The proof is elementary and stays in `ℚ`: induction on coordinates,
+  a binomial expansion, integer-weight AM–GM, and
+  `C(2m,2j) ≤ C(m,j)(2m-1)^j`. (`HC(0)` is false in this normalization, so
+  `m ≥ 1` is needed.)
+* `Hypercontractivity.advantage_pow_le_uncond` (**short-key BSM bound,
+  unconditional**): for every `m ≥ 1`,
+  `adv^{2m} ≤ (2m-1)^{mk} |states| / C(N,k)^m`. The exact parameter form
+  is `advantage_le_of_params`: if `(2m-1)^{mk} 2^{s+2mt} ≤ C(N,k)^m` for
+  some `m ≥ 1`, then `|adv| ≤ 2^{-t}`.
+* `BoundedStorageBridge.pad_eq_of_distinct` and `listAdvantage_eq`: the
+  scheme's own list-key `enc` (XOR folded over a repetition-free list)
+  computes the finite-set pad, so all of the above applies to it
+  (`list_advantage_le_of_params`).
 * `Walsh.bent_flat` and `Walsh.parity_spike`: small Fourier spectra,
   checked by the kernel, showing the difference between a linear function
   (one spike that Fourier methods find) and a bent function (flat).
@@ -126,20 +136,35 @@ adversary that has proved RH and solved the dihedral HSP.
 1. Quantum query lower bound for search (BBBV, Ω(√N)) in the
    query-operator model.
 2. Bounded-storage-model encryption (Maurer; Aumann–Ding–Rabin).
-   **Done:** the scheme and hiding lemma; the Parseval bound
-   `adv² ≤ |states|/C(N,k)`; Bonami's lemma and the `q = 4` level-`k`
-   inequality, giving `adv⁴ ≤ 9^k |states|/C(N,k)²`; and the reduction of
-   the short-key regime to hypercontractivity (`BoundedStorageHC`).
-   **Next: prove `HC(m)` for all `m`**, i.e. `‖f‖_{2m} ≤ (2m-1)^{k/2}‖f‖₂`
-   for `deg f ≤ k`. The standard route is the two-point inequality plus
-   induction on coordinates (Minkowski), which needs real powers. With
-   `HC(m)`, choosing `2m ≈ 2 s ln 2 / k` gives
-   `adv ≲ (2e ln 2 · γ)^{k/2} ≈ (3.77 γ)^{k/2}` for storage `s = γN`. For
-   example, `γ = 0.05` gives about `2^{-1.2k}`, so roughly 110 key
-   positions reach `2^{-128}` regardless of `N`. That is the short-key
-   regime. Until `HC(m)` is proved, only the `m = 2` bounds hold, and those
-   still need a key that grows linearly with the storage. Then multi-bit
-   messages. Key expansion will not be claimed before that.
+   **Done (one message bit):** the scheme and hiding lemma; the Parseval
+   bound; Bonami and the `q = 4` level-`k` inequality; `HC(m)` for all
+   `m ≥ 1`; and the unconditional short-key bound, transported to the
+   scheme's list-key `enc`.
+
+   **Parameters.** The condition is exact and finite:
+   `(2m-1)^{mk} · 2^{s + 2mt} ≤ C(N,k)^m` for some integer `m ≥ 1` gives
+   advantage `≤ 2^{-t}`. It is **not** independent of `N`: storing the
+   parity of one fixed key always gives advantage `1/C(N,k)`, so at least
+   `log₂ C(N,k) ≥ t` is necessary. Examples for `t = 128` at 5% storage
+   (`s = N/20`), from `scripts/bsm_params.py`:
+
+   | Broadcast `N` | Storage `s` | Key `k` | Result |
+   |---:|---:|---:|---|
+   | 120 | 6 | 110 | Impossible: one stored bit gives advantage `1/C(120,110) ≈ 2^{-46.7}` |
+   | 20,000 | 1,000 | 110 | Certified with `m = 2` (Bonami) |
+   | 100,000 | 5,000 | 110 | Certified with `m = 10`. The `m = 2` bound is vacuous |
+   | 10,000 | 500 | 66 | Smallest certified `k` (with `m = 4`) |
+   | 100,000 | 5,000 | 68 | Smallest certified `k` (with `m = 41`) |
+   | 1,000,000 | 50,000 | 68 | Smallest certified `k` (with `m = 428`) |
+
+   So over this range a key of about 70 positions suffices at 5% storage.
+   That is the short-key regime, but it must be checked per parameter set.
+   Asymptotically, relaxing `2m - 1` to `2m` puts the optimum at
+   `m ≈ s ln 2 / k`, which gives `adv ≈ (2e ln 2 · s/N)^{k/2}` for large `N`.
+
+   **Next:** multi-bit messages (independent keys per bit, or a proved
+   local extractor for a specified sampler, Vadhan 2004). Key expansion is
+   not claimed until then.
 3. Merkle puzzles and the Barak–Mahmoody quadratic-gap optimality result
    in the random-oracle model.
 4. Information-theoretic MACs (Wegman–Carter) with universal hashing.
