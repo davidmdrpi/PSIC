@@ -8,3 +8,6 @@ import PSIC.Walsh
 import PSIC.BoundedStorage
 import PSIC.BoundedStorageStat
 import PSIC.SearchProbability
+import PSIC.Bonami
+import PSIC.BoundedStorageLevelK
+import PSIC.BoundedStorageHC

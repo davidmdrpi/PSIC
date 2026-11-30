@@ -88,6 +88,18 @@ trust.
   entropy `log₂ C(N,k)` must exceed `s` by the margin. The short-key regime
   of Aumann–Ding–Rabin and Vadhan is not claimed. Regression test
   `full_key_breaks`: for `k = N`, one stored bit gives advantage exactly 1.
+* `Bonami.bonami` (**Bonami's lemma**, 4-norm hypercontractivity on the
+  cube): `E[f⁴] ≤ 9^k E[f²]²` for every `f` of degree `≤ k`.
+* `BoundedStorageLevelK.level4` (level-`k` inequality, `q = 4` form):
+  `W^k[1_A]² ≤ 9^k α³` for a set of density `α`. The consequence
+  `advantage_pow_four_le` is `adv⁴ ≤ 9^k |states| / C(N,k)²`, i.e.
+  `adv ≤ 3^{k/2} 2^{s/4}/√C(N,k)`. This halves the storage exponent of the
+  Parseval bound.
+* `BoundedStorageHC.advantage_pow_le` (**short-key reduction**): assuming
+  the even-moment hypercontractive inequality `HC(m)` (a known theorem,
+  taken as an explicit hypothesis, not an axiom),
+  `adv^{2m} ≤ (2m-1)^{mk} |states| / C(N,k)^m`. `HC(2)` is proved
+  (`hypercontractive_two`), so the `m = 2` case is unconditional.
 * `Walsh.bent_flat` and `Walsh.parity_spike`: small Fourier spectra,
   checked by the kernel, showing the difference between a linear function
   (one spike that Fourier methods find) and a bent function (flat).
@@ -114,15 +126,20 @@ adversary that has proved RH and solved the dihedral HSP.
 1. Quantum query lower bound for search (BBBV, Ω(√N)) in the
    query-operator model.
 2. Bounded-storage-model encryption (Maurer; Aumann–Ding–Rabin).
-   **Done:** scheme, hiding lemma, and the statistical bound
-   `adv² ≤ |states|/C(N,k)` (`PSIC/BoundedStorageStat.lean`).
-   **Next:** the short-key regime, storage `s = γN` with advantage
-   `2^{-Ω(k)}`. A uniform `k`-subset with `k = N` is a counterexample
-   without a size restriction, so the target is the level-`k` Fourier
-   inequality (hypercontractivity), with the range of `k` stated
-   explicitly, or Vadhan's local-extractor theorem for a specified
-   sampler. Then multi-bit messages. Key expansion will not be
-   claimed until such a theorem is proved for the actual sampler.
+   **Done:** the scheme and hiding lemma; the Parseval bound
+   `adv² ≤ |states|/C(N,k)`; Bonami's lemma and the `q = 4` level-`k`
+   inequality, giving `adv⁴ ≤ 9^k |states|/C(N,k)²`; and the reduction of
+   the short-key regime to hypercontractivity (`BoundedStorageHC`).
+   **Next: prove `HC(m)` for all `m`**, i.e. `‖f‖_{2m} ≤ (2m-1)^{k/2}‖f‖₂`
+   for `deg f ≤ k`. The standard route is the two-point inequality plus
+   induction on coordinates (Minkowski), which needs real powers. With
+   `HC(m)`, choosing `2m ≈ 2 s ln 2 / k` gives
+   `adv ≲ (2e ln 2 · γ)^{k/2} ≈ (3.77 γ)^{k/2}` for storage `s = γN`. For
+   example, `γ = 0.05` gives about `2^{-1.2k}`, so roughly 110 key
+   positions reach `2^{-128}` regardless of `N`. That is the short-key
+   regime. Until `HC(m)` is proved, only the `m = 2` bounds hold, and those
+   still need a key that grows linearly with the storage. Then multi-bit
+   messages. Key expansion will not be claimed before that.
 3. Merkle puzzles and the Barak–Mahmoody quadratic-gap optimality result
    in the random-oracle model.
 4. Information-theoretic MACs (Wegman–Carter) with universal hashing.

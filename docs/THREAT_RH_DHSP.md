@@ -115,11 +115,14 @@ ML-KEM, ML-DSA and Falcon move to "excluded", alongside RSA under Shor.
 * **Key exchange:** a hybrid of plain-LPN or HQC encryption **and** an
   unconditional channel, so the session keys survive even if every Tier 3
   assumption falls. Today that channel means physically distributed pads,
-  or bounded-storage encryption **within the proved range** of
-  `PSIC/BoundedStorageStat.lean`: the key's entropy `log₂ C(N,k)` must
-  exceed the adversary's storage by the security margin. BSM *key
-  expansion* with short keys and storage `γN` is not yet justified here.
-  It needs a published local-extractor theorem (Vadhan 2004) matched to the
-  actual sampler.
+  or bounded-storage encryption **within the proved range**. Unconditionally,
+  `PSIC/BoundedStorageLevelK.lean` gives `adv ≤ 3^{k/2} 2^{s/4}/√C(N,k)`.
+  The key must still grow linearly with the adversary's storage. The
+  short-key regime (`k = O(t)` positions at storage `γN`, `γ ≲ 0.26`) is
+  proved only **conditionally** on the hypercontractive inequality `HC(m)`
+  (`PSIC/BoundedStorageHC.lean`). That is a known theorem, but it is not
+  yet formalized here. BSM *key expansion* is not claimed until `HC(m)` is
+  proved and the sampler is matched to a published local-extractor
+  theorem (Vadhan 2004).
 * **Symmetric layer:** AES-256 or SHAKE256 with doubled security margins
   (Grover), plus Wegman–Carter MACs where a one-time key is available.

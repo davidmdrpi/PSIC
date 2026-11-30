@@ -54,7 +54,8 @@ adversary's storage `s` by the security margin `2t`. It does **not** give
 the stronger regime of Aumann–Ding–Rabin and Vadhan (storage `s = γN` with
 a short key of `k = O(t)` positions). That regime needs the Fourier
 level-`k` inequality (hypercontractivity) or a local-extractor analysis.
-It is the next step, and no claim about it is made here.
+See `PSIC.BoundedStorageLevelK` (Bonami step, unconditional) and
+`PSIC.BoundedStorageHC` (short-key regime, conditional on hypercontractivity).
 
 ## Proof outline
 
