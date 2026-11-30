@@ -64,22 +64,39 @@ trust.
   algorithm that makes fewer than `N` queries fails at unstructured search
   on some instance. The statement ranges over all algorithms, so a better
   one cannot exist.
-* `PhysicalBounds.no_physical_adversary_solves_search`: with Lloyd's bound
-  on the operations the universe can perform (≈10¹²⁰ < 2⁴⁰⁰), no adversary
-  completes black-box search over 2⁵¹² keys.
+* `SearchProbability.success_prob_le`: against a **uniform** marked point,
+  any deterministic or randomized algorithm with `q` queries succeeds with
+  probability at most `(q + 1)/N` (classical single-mark query model).
+* `PhysicalBounds`: under an explicit **premise** that no attacker ever
+  performs more than 2⁴⁰⁰ steps, every deterministic searcher fails on
+  some instance over 2⁵¹² points (`no_physical_adversary_solves_search`),
+  and any searcher's success probability is at most `(2⁴⁰⁰ + 1)/2⁵¹²`
+  (`SearchProbability.physical_success_prob_le`). Lloyd's estimate
+  (≈10¹²⁰ < 2⁴⁰⁰) covers the universe's past history. Using it as a future
+  attack budget is the premise, not a theorem.
 * `BoundedStorage.view_swap`: in bounded-storage encryption, any change to
   the broadcast random string that the adversary's stored state cannot see
   and that flips the pad makes encryptions of `m` and `¬m` give identical
   views. This holds for an arbitrary storage function, so it covers
   unbounded computation, and it still holds after the key leaks. Also
   `dec_enc`, the linearity lemma `pad_xor` and `single_flip_hides`.
+* `BoundedStorageStat.advantage_sq_le` (**statistical BSM theorem**): with
+  a uniform broadcast, storage committed before an independent uniform
+  `k`-subset key is drawn and disclosed, and arbitrary storage function and
+  distinguisher, the advantage satisfies `adv² ≤ |states| / C(N,k)`. So
+  `s` stored bits give `adv ≤ √(2^s / C(N,k))`. **Valid range:** the key
+  entropy `log₂ C(N,k)` must exceed `s` by the margin. The short-key regime
+  of Aumann–Ding–Rabin and Vadhan is not claimed. Regression test
+  `full_key_breaks`: for `k = N`, one stored bit gives advantage exactly 1.
 * `Walsh.bent_flat` and `Walsh.parity_spike`: small Fourier spectra,
   checked by the kernel, showing the difference between a linear function
   (one spike that Fourier methods find) and a bent function (flat).
 * `Problems`: exact NP verifiers for subset sum, LPN and graph isomorphism,
   plus a catalog with `catalog_all_conditional`.
 
-No `sorry` and no axioms beyond Lean's core.
+No `sorry` and no added axioms. The headline theorems depend on at most
+Lean's three standard axioms (`propext`, `Classical.choice`, `Quot.sound`),
+checked with `#print axioms`.
 
 ## Fourier methods
 
@@ -97,17 +114,22 @@ adversary that has proved RH and solved the dihedral HSP.
 1. Quantum query lower bound for search (BBBV, Ω(√N)) in the
    query-operator model.
 2. Bounded-storage-model encryption (Maurer; Aumann–Ding–Rabin).
-   **Started:** scheme, correctness and the deterministic hiding lemma are
-   in `PSIC/BoundedStorage.lean`. Next: the statistical theorem (adversary
-   storing `s ≤ γN` bits has advantage `2^{-Ω(k)}` for a random `k`-subset
-   key), which needs probability and min-entropy via Mathlib; then
-   multi-bit messages and key expansion.
+   **Done:** scheme, hiding lemma, and the statistical bound
+   `adv² ≤ |states|/C(N,k)` (`PSIC/BoundedStorageStat.lean`).
+   **Next:** the short-key regime, storage `s = γN` with advantage
+   `2^{-Ω(k)}`. A uniform `k`-subset with `k = N` is a counterexample
+   without a size restriction, so the target is the level-`k` Fourier
+   inequality (hypercontractivity), with the range of `k` stated
+   explicitly, or Vadhan's local-extractor theorem for a specified
+   sampler. Then multi-bit messages. Key expansion will not be
+   claimed until such a theorem is proved for the actual sampler.
 3. Merkle puzzles and the Barak–Mahmoody quadratic-gap optimality result
    in the random-oracle model.
 4. Information-theoretic MACs (Wegman–Carter) with universal hashing.
 5. Probability-level statements (uniform distributions via Mathlib) to
    replace the current counting-style statements.
-6. Spectral-flatness results: Parseval, and the bound `max |W_f| ≥ 2^{n/2}`
+6. Spectral-flatness results: Parseval for `{0,1}^N` is now proved in
+   `BoundedStorageStat.parseval`. Next is the bound `max |W_f| ≥ 2^{n/2}`
    with equality exactly for bent functions.
 
 ## Build
@@ -116,8 +138,9 @@ adversary that has proved RH and solved the dihedral HSP.
 lake build
 ```
 
-The Lean version is pinned in `lean-toolchain`. CI builds on every push
-(`.github/workflows/lean.yml`).
+The Lean version is pinned in `lean-toolchain` and Mathlib to its
+`v4.15.0` tag in `lakefile.lean`. `lake exe cache get` downloads prebuilt
+Mathlib files. CI builds on every push (`.github/workflows/lean.yml`).
 
 ## License
 

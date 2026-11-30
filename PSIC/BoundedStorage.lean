@@ -31,13 +31,12 @@ for good.
   messages apart in that pair of worlds.
 * `single_flip_hides`: the special case of one invisible key position.
 
-**What is not yet proved.** The quantitative BSM theorem: if `f` outputs at
-most `s ≤ γN` bits and `K` is a random `k`-subset, then the adversary's
-advantage is at most about `2^{-Ω(k)}`. The proof needs probability and
-min-entropy (it is a randomness-extractor argument), so it is planned
-with Mathlib. The hiding lemma is the deterministic core it rests on: the
-statistical theorem says that, for most `R` and `K`, enough of these
-invisible, key-flipping changes exist.
+**The statistical theorem** is in `PSIC.BoundedStorageStat`
+(`advantage_sq_le`: `advantage² ≤ |states| / C(N,k)`). Its valid range
+needs the key's entropy to exceed the adversary's storage. A uniform
+`k`-subset with `k = N` is broken by one stored bit (`full_key_breaks`),
+so no bound can depend on the storage fraction alone. The short-key
+regime (storage `γN`, advantage `2^{-Ω(k)}`) is not yet proved.
 
 Note that invisibility of a *single* position is not necessary. An adversary
 that stores only the parity of all of `R` changes its state under every

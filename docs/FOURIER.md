@@ -15,9 +15,11 @@
   Fourier sampling on single coset states, and on few of them, cannot
   solve it. Non-abelian symmetry resists Fourier methods.
 * **Classical Fourier.** Goldreich–Levin and Kushilevitz–Mansour find any
-  large Walsh coefficient. Parity without noise is one spike. LPN noise
-  spreads the weight across the spectrum, and that is where its hardness
-  comes from.
+  large Walsh coefficient *given query access*. In LPN with noise rate `η`
+  the labels still correlate `1 - 2η` with the secret parity, so the signal
+  is attenuated but stays concentrated on one coefficient. LPN's hardness
+  comes from the access model, random noisy samples only, not from a flat
+  spectrum. With membership queries LPN is easy.
 
 ## Fourier as a design criterion
 
@@ -35,10 +37,28 @@ removes the easiest attacks, but it is not a proof against all of them.
 
 ## On the Riemann Hypothesis
 
-The Riemann Hypothesis is not known to be proved: no proof has been
-accepted by the mathematical community. Fourier and spectral methods
-(explicit formulas, Hilbert–Pólya ideas, zero-density estimates) are
-central to RH research. Even a proof of RH would not directly affect these
-problems. Its main cryptographic consequence would be that some
-algorithms that are conditional on GRH become unconditional, such as
-Miller's deterministic primality test.
+**Status (updated 2026-11-30).** A repository review (issue #1) reports
+that an AI-assisted Lean/Mathlib proof of RH and of GRH for Dirichlet
+L-functions was announced on 2026-11-20, and that independent kernels and
+statement-comparison checks accepted it. Its sources are the
+[Lean community post](https://leanprover-community.github.io/blog/posts/riemann-hypothesis/)
+and an [independent verification page](https://math.mit.edu/~drew/grh/).
+**PSIC has not verified this.** Those hosts are unreachable from the build
+environment. Until checked, this document treats RH and GRH for Dirichlet
+L-functions as *reported proved*.
+
+A proof of RH is a theorem, not an attack. Its direct algorithmic
+consequence is that analyses conditional on a specific hypothesis become
+unconditional. Each needs the hypothesis named precisely:
+
+| Algorithm or result | Hypothesis it uses | Covered by GRH for Dirichlet L-functions? |
+|---|---|---|
+| Miller's deterministic primality test | GRH for Dirichlet L-functions (quadratic characters suffice) | Yes. AKS was already unconditional. |
+| Ankeny: least quadratic non-residue `O(log² p)` | GRH for Dirichlet L-functions | Yes |
+| Class groups of imaginary quadratic fields (Hafner–McCurley, Buchmann) | GRH for the Dedekind zeta of `Q(√-d)`, which equals `ζ(s) · L(s, χ_d)` | Yes, by that factorization. Relevant to CSIDH. |
+| Isogeny path-finding ⇔ endomorphism ring (Wesolowski 2022) | GRH as stated in the paper | Check the paper's exact form before relying on it |
+| Rigorous Sieves for factoring / discrete log | Varies by paper | Check case by case |
+
+None of these consequences breaks a scheme by itself. The scenario in
+[`THREAT_RH_DHSP.md`](THREAT_RH_DHSP.md) assumes, separately, an efficient
+dihedral HSP solver.

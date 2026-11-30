@@ -37,9 +37,23 @@ def dot : List Bool → List Bool → Bool
 def lpnErrors (samples : List (List Bool × Bool)) (s : List Bool) : Nat :=
   (samples.filter (fun p => dot p.1 s != p.2)).length
 
-/-- An LPN witness: a secret explaining all but at most `t` samples. -/
-def LPNWitness (samples : List (List Bool × Bool)) (t : Nat) (s : List Bool) : Prop :=
-  lpnErrors samples s ≤ t
+/-- An LPN witness in dimension `n`: a secret of length `n`, all sample
+vectors of length `n`, and at most `t` samples unexplained. The dimension
+checks matter because `dot` silently truncates to the shorter list. -/
+def LPNWitness (n : Nat) (samples : List (List Bool × Bool)) (t : Nat) (s : List Bool) : Prop :=
+  s.length = n ∧ (∀ p ∈ samples, p.1.length = n) ∧ lpnErrors samples s ≤ t
+
+/-- Regression test (review, issue 1): an empty secret no longer passes as a
+witness for two-dimensional samples. -/
+example : ¬ LPNWitness 2 [([true, true], false)] 0 [] := by
+  simp [LPNWitness]
+
+example : LPNWitness 2
+    [([true, false], true), ([false, true], false), ([true, true], false)] 1 [true, false] := by
+  refine ⟨rfl, ?_, by decide⟩
+  intro p hp
+  simp at hp
+  rcases hp with h | h | h <;> subst h <;> rfl
 
 /-- With zero noise LPN is linear algebra (Gaussian elimination solves it);
 the noise is the entire source of hardness. -/

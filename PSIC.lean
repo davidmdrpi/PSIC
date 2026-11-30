@@ -6,3 +6,5 @@ import PSIC.PhysicalBounds
 import PSIC.Problems
 import PSIC.Walsh
 import PSIC.BoundedStorage
+import PSIC.BoundedStorageStat
+import PSIC.SearchProbability

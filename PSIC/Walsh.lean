@@ -9,10 +9,19 @@ broken: a function whose spectrum has a large coefficient leaks a parity
 every *abelian* hidden subgroup problem, which is why Shor breaks factoring
 and discrete log.
 
-A PSIC design heuristic is **spectral flatness**: no large Fourier
-coefficient for the attacker to find. Bent functions are the extreme case.
-This file computes small spectra exactly so the contrast is checked by
-the kernel rather than asserted.
+A PSIC design heuristic for *primitives* (S-boxes, component functions) is
+**spectral flatness**: no large Fourier coefficient for the attacker to
+find. Bent functions are the extreme case. This file computes small
+spectra exactly so the contrast is checked by the kernel rather than
+asserted.
+
+These examples are **not** evidence for the security of LPN. With
+independent Bernoulli noise of rate `η`, the correlation of the labels
+with the secret parity is `1 - 2η`. The signal is weakened but still
+concentrated on that parity in expectation. LPN's hardness comes from
+the **access model**: only random noisy samples, no chosen queries. With
+membership queries, Goldreich–Levin / Kushilevitz–Mansour find the secret
+efficiently.
 
     W_f(a) = Σ_{x ∈ {0,1}^n} (-1)^{f(x) ⊕ ⟨a, x⟩}
 -/

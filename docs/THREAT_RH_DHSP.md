@@ -15,12 +15,12 @@ models).
 
 | Candidate | Planted trapdoor? | Spectral / algebraic surface | Outlook |
 |---|---|---|---|
-| LPN (plain, not Ring-LPN) | No | Minimal: Walsh–Hadamard over GF(2), noise flattens the spectrum | **High** |
+| LPN (plain, not Ring-LPN) | No | Low: no group or ring structure to exploit. The secret parity still carries correlation `1 − 2η`. Hardness rests on sample-only access | **High** |
 | Syndrome decoding, random codes (SDitH) | No | Low | **High** |
 | HQC (quasi-cyclic codes) | No | Moderate: cyclic ring `GF(2)[x]/(xⁿ−1)` is abelian structure | Guarded |
 | Classic McEliece (Goppa) | Yes (Goppa code) | Moderate: Goppa distinguishers exist at high rate | Guarded |
 | Hash-based signatures (SLH-DSA), FAEST (AES-based) | No | Only the hash or block cipher | **High** (symmetric primitives) |
-| LWE / module lattices (ML-KEM, ML-DSA) | ML-KEM: no; trapdoor signatures (Falcon): yes | **High under this threat model**: Regev (2004) reduces unique-SVP to a dihedral coset problem | **Downgraded** |
+| LWE / module lattices (ML-KEM, ML-DSA) | ML-KEM: no; trapdoor signatures (Falcon): yes | High under this threat model: Regev (2004) gives a unique-SVP algorithm from a suitable dihedral coset-sampling algorithm | **Downgraded (scenario judgment)** |
 | Random subset sum (density ≈ 1) | No | Moderate: Fourier analysis over `Z_N`, exponential sums | Moderate |
 | Graph isomorphism, code equivalence | No | High: `S_n` and monomial-group HSP | Low |
 | MQ schemes (UOV, MAYO, SNOVA), MinRank | Yes (oil-and-vinegar subspace) | High: Gröbner bases, invariants | Very low |
@@ -30,10 +30,12 @@ models).
 ## Corrections and additions to the original analysis
 
 1. **Lattices are in the blast radius too.** The DHSP–lattice link is the
-   best-known reason to fear a DHSP solver. Regev's reduction turns a DHSP
-   (dihedral coset) algorithm that tolerates failure into a quantum
-   algorithm for unique-SVP. Under this threat model ML-KEM and ML-DSA lose
-   their primary-assumption status.
+   best-known reason to fear a DHSP solver. Regev derives a unique-SVP
+   algorithm from a dihedral coset-sampling algorithm that tolerates
+   failure. The downgrade of ML-KEM and ML-DSA is a **scenario judgment**.
+   A concrete consequence for them would need a further argument covering
+   their module problems, parameters, approximation factors, and the
+   solver's resource costs. None is supplied here.
 2. **Ramanujan graphs and RH.** Supersingular isogeny graphs *are*
    Ramanujan, but that follows from results proved long ago (Eichler–Shimura
    and the Weil conjectures, proved by Deligne in 1974). Proving the
@@ -43,28 +45,53 @@ models).
    SIDH break, the computational link between path-finding and endomorphism
    rings (Wesolowski 2022, which itself assumes GRH), and the direct DHSP
    attack on CSIDH.
-3. **A proof of RH is not an algorithm.** Its direct algorithmic payoff is
-   that GRH-conditional analyses become unconditional (Miller's primality
-   test, some class-group computations). The threat is the *techniques*
-   such an adversary would command, not the theorem itself.
-4. **LPN regimes differ.** Public-key encryption from LPN (Alekhnovich)
+3. **A proof of RH is not an algorithm.** A Lean proof of RH and of GRH
+   for Dirichlet L-functions has been reported (2026-11-20; not yet
+   verified by PSIC, see [`FOURIER.md`](FOURIER.md)). Its direct payoff is
+   that analyses conditional on those hypotheses become unconditional.
+   `FOURIER.md` names the hypothesis each algorithm uses. The threat is the
+   *techniques* such an adversary would command, not the theorem itself.
+4. **Why LPN ranks high.** Not because its spectrum is flat: with noise
+   rate `η`, the labels still correlate `1 − 2η` with the secret parity.
+   The reasons are the sample-only access model (with membership queries
+   LPN is easy), the absence of group or ring structure for HSP-style
+   attacks, and decades of cryptanalysis (BKW and its descendants). The
+   bent-function example in `PSIC/Walsh.lean` is not evidence either way.
+5. **LPN regimes differ.** Public-key encryption from LPN (Alekhnovich)
    needs *low* noise, rate about `1/√n`. That is a weaker regime than the
    constant-noise LPN used for symmetric primitives, and more attacks apply
    to it. "LPN survives" should be read per regime.
-5. **Syndrome decoding vs LPN.** They are closely related (LPN is decoding a
+6. **Syndrome decoding vs LPN.** They are closely related (LPN is decoding a
    random linear code under Bernoulli noise, with as many samples as
    wanted) but not literally the same problem. Parameters and reductions
    differ.
-6. **Still Tier 3.** Everything in the table above is conjectural. "Resists
+7. **Still Tier 3.** Everything in the table above is conjectural. "Resists
    spectral methods" means no known spectral attack, not a proof.
+
+## Recent claims (record format)
+
+Each entry gives a dated source, its verification status, the problem it
+affects, and evidence about concrete cost. Asymptotic results change
+upper bounds. Deployed parameters need a separate cost estimate.
+
+| Date | Claim | Source | Status | Affected problem | Concrete-cost evidence |
+|---|---|---|---|---|---|
+| 2026-11-20 | Lean proof of RH and GRH for Dirichlet L-functions, AI-assisted | [Lean community post](https://leanprover-community.github.io/blog/posts/riemann-hypothesis/), [verification page](https://math.mit.edu/~drew/grh/) | Reported in review issue #1. **Not verified by PSIC** (hosts unreachable from the build environment) | GRH-conditional algorithms become unconditional (`FOURIER.md`) | None by itself; a theorem, not an attack |
+| 2026-11-25 | Unconditional Las Vegas factoring in expected time `L_N[1/3, 105]`, by Cogentic (Google Research) | [Manuscript README](https://github.com/google-research/google-research/blob/master/cogentic_research_papers/integer_factorization/README.md) | README read by PSIC: it states the claim and that a Lean 4 formalization "will be released in a companion submission". Not peer reviewed, formalization not yet public | Factoring (RSA): new *rigorous* asymptotic upper bound | Heuristic NFS has constant `(64/9)^{1/3} ≈ 1.92`. At RSA-2048, `(ln N)^{1/3}(ln ln N)^{2/3} ≈ 42`, so `L[1/3, 105] ≈ e^{4400}` against NFS `≈ e^{81}`. No practical change. RSA was already excluded (Shor) |
+| 2026-10 | Deterministic #k-SAT in `2^{O_k(n log log n/√log n)}`, refuting ETH (OpenAI preprint, as described) | [OpenAI post](https://openai.com/index/building-scientific-understanding-with-academic-communities/); analysis [arXiv:2611.00517](https://arxiv.org/abs/2611.00517) | Primary source not verified by PSIC (host unreachable). The arXiv analysis, read by PSIC, says the preprint states no constants | Asymptotic fixed-width SAT; any scheme whose security is argued via ETH | arXiv:2611.00517: the bound beats `2^n` only beyond `n ≈ 10^32` for hidden constant `C = 2` (`10^126` for `C = 3`). Applying it to a scheme needs the encoded instance size at the deployed parameters |
 
 ## Recommended trapdoor-free stack
 
 * **Signatures:** SLH-DSA (hash-based), optionally combined with FAEST or
   SDitH (MPC-in-the-head on AES or random syndrome decoding).
 * **Key exchange:** a hybrid of plain-LPN or HQC encryption **and** an
-  unconditional channel. Use bounded-storage-model key expansion
-  (`PSIC/BoundedStorage.lean`) or physically distributed pads, so the
-  session keys survive even if every Tier 3 assumption falls.
+  unconditional channel, so the session keys survive even if every Tier 3
+  assumption falls. Today that channel means physically distributed pads,
+  or bounded-storage encryption **within the proved range** of
+  `PSIC/BoundedStorageStat.lean`: the key's entropy `log₂ C(N,k)` must
+  exceed the adversary's storage by the security margin. BSM *key
+  expansion* with short keys and storage `γN` is not yet justified here.
+  It needs a published local-extractor theorem (Vadhan 2004) matched to the
+  actual sampler.
 * **Symmetric layer:** AES-256 or SHAKE256 with doubled security margins
   (Grover), plus Wegman–Carter MACs where a one-time key is available.

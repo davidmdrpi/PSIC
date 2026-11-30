@@ -79,14 +79,12 @@ theorem queries_length (A : SearchAlg) (f : Nat → Bool) (q : Nat) :
     (queries A f q).length = q := by
   simp [queries]
 
-/-- Key lemma: with `q < N` queries there is a point `x < N` such that the
-algorithm's view of the empty instance equals its view of the instance
-marked at `x`. -/
-theorem indistinguishable (A : SearchAlg) (N q : Nat) (hq : q < N) :
-    ∃ x, x < N ∧ answers A empty q = answers A (marked x) q := by
-  obtain ⟨x, hx, hnot⟩ :=
-    exists_not_mem N (queries A empty q) (by rw [queries_length]; exact hq)
-  refine ⟨x, hx, answers_eq_of_agree A empty (marked x) q ?_⟩
+/-- If `x` is never queried on the empty instance, the algorithm sees the
+same answers on the empty instance and on the instance marked at `x`. -/
+theorem answers_empty_eq_marked (A : SearchAlg) (q x : Nat)
+    (hnot : x ∉ queries A empty q) :
+    answers A empty q = answers A (marked x) q := by
+  refine answers_eq_of_agree A empty (marked x) q ?_
   intro i hi
   have hmem : A.next (answers A empty i) ∈ queries A empty q := by
     simp only [queries, List.mem_map, List.mem_range]
@@ -96,14 +94,25 @@ theorem indistinguishable (A : SearchAlg) (N q : Nat) (hq : q < N) :
   show false = decide (A.next (answers A empty i) = x)
   exact (decide_eq_false hne).symm
 
+/-- Key lemma: with `q < N` queries there is a point `x < N` such that the
+algorithm's view of the empty instance equals its view of the instance
+marked at `x`. -/
+theorem indistinguishable (A : SearchAlg) (N q : Nat) (hq : q < N) :
+    ∃ x, x < N ∧ answers A empty q = answers A (marked x) q := by
+  obtain ⟨x, hx, hnot⟩ :=
+    exists_not_mem N (queries A empty q) (by rw [queries_length]; exact hq)
+  exact ⟨x, hx, answers_empty_eq_marked A q x hnot⟩
+
 /-- Whether algorithm `A` answers correctly within `q` queries on the
 empty instance and on every instance marked below `N`. -/
 def solvesSearch (A : SearchAlg) (N q : Nat) : Prop :=
   A.out (answers A empty q) = none ∧
   ∀ x, x < N → A.out (answers A (marked x) q) = some x
 
-/-- **Main theorem.** No algorithm, however it was designed, solves
-unstructured search on `N` points with fewer than `N` queries. -/
+/-- **Main theorem (worst case, deterministic, exact).** Every deterministic
+adaptive algorithm that makes `q < N` queries answers wrongly on at least
+one of the `N + 1` instances (empty, or marked at some `x < N`). For the
+average-case, success-probability version see `PSIC.SearchProbability`. -/
 theorem search_lower_bound (A : SearchAlg) (N q : Nat) (hq : q < N) :
     ¬ solvesSearch A N q := by
   unfold solvesSearch
