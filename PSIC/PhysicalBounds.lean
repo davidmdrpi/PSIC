@@ -20,6 +20,9 @@ keeps `√N = 2^512 > 2^400`. The quantum query lower bound itself is not
 yet formalized here (see the roadmap).
 -/
 
+-- The constants below are far beyond Lean's default exponent threshold (256).
+set_option exponentiation.threshold 2048
+
 namespace PSIC.PhysicalBounds
 open PSIC.QueryLowerBound
 
