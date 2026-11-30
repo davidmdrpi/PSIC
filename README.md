@@ -46,7 +46,7 @@ they have structure. It is also why they are attackable.
 |---|---|---|---|
 | 0 | Information-theoretic (one-time pad, secret sharing) | **Yes, proved** | `PSIC/OneTimePad.lean`, `PSIC/SecretSharing.lean` |
 | 1 | Query and oracle lower bounds | **Yes, within the model** | `PSIC/QueryLowerBound.lean` |
-| 2 | Physical bounds (energy, time, storage of the universe) | **Yes, given physics** | `PSIC/PhysicalBounds.lean` |
+| 2 | Physical bounds (energy, time, storage of the universe) | **Yes, given physics** | `PSIC/PhysicalBounds.lean`, `PSIC/BoundedStorage.lean` |
 | 3 | Computational conjectures (lattices, codes, isogenies, MQ, ...) | Unknown | `PSIC/Problems.lean`, [`docs/CANDIDATES.md`](docs/CANDIDATES.md) |
 
 PSIC aims to push as much of a real protocol as possible into Tiers 0–2
@@ -67,6 +67,12 @@ trust.
 * `PhysicalBounds.no_physical_adversary_solves_search`: with Lloyd's bound
   on the operations the universe can perform (≈10¹²⁰ < 2⁴⁰⁰), no adversary
   completes black-box search over 2⁵¹² keys.
+* `BoundedStorage.view_swap`: in bounded-storage encryption, any change to
+  the broadcast random string that the adversary's stored state cannot see
+  and that flips the pad makes encryptions of `m` and `¬m` give identical
+  views. This holds for an arbitrary storage function, so it covers
+  unbounded computation, and it still holds after the key leaks. Also
+  `dec_enc`, the linearity lemma `pad_xor` and `single_flip_hides`.
 * `Walsh.bent_flat` and `Walsh.parity_spike`: small Fourier spectra,
   checked by the kernel, showing the difference between a linear function
   (one spike that Fourier methods find) and a bent function (flat).
@@ -82,15 +88,20 @@ Quantum Fourier sampling solves every abelian hidden-subgroup problem,
 which is exactly why Shor breaks factoring and discrete log. PSIC uses it
 the other way round, as a design criterion: look for problems whose hidden
 symmetry is non-abelian or whose spectrum is flat. See
-[`docs/FOURIER.md`](docs/FOURIER.md).
+[`docs/FOURIER.md`](docs/FOURIER.md), and
+[`docs/THREAT_RH_DHSP.md`](docs/THREAT_RH_DHSP.md) for an audit against an
+adversary that has proved RH and solved the dihedral HSP.
 
 ## Roadmap
 
 1. Quantum query lower bound for search (BBBV, Ω(√N)) in the
    query-operator model.
-2. Bounded-storage-model encryption (Maurer; Aumann–Ding–Rabin):
-   unconditional security when the adversary's *memory* is bounded. This
-   is the most promising Tier 2 primitive for real key exchange.
+2. Bounded-storage-model encryption (Maurer; Aumann–Ding–Rabin).
+   **Started:** scheme, correctness and the deterministic hiding lemma are
+   in `PSIC/BoundedStorage.lean`. Next: the statistical theorem (adversary
+   storing `s ≤ γN` bits has advantage `2^{-Ω(k)}` for a random `k`-subset
+   key), which needs probability and min-entropy via Mathlib; then
+   multi-bit messages and key expansion.
 3. Merkle puzzles and the Barak–Mahmoody quadratic-gap optimality result
    in the random-oracle model.
 4. Information-theoretic MACs (Wegman–Carter) with universal hashing.
