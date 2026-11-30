@@ -8,7 +8,7 @@ NP-hard, and in most cases believed not to be.
 | Integer factorization | No (in NP ∩ coNP) | Number field sieve, subexponential | **Shor, polynomial** | Excluded |
 | Discrete log / ECDLP | No (in NP ∩ coNP) | Index calculus / Pollard rho | **Shor, polynomial** | Excluded |
 | Graph isomorphism | No (in coAM; NP-complete ⇒ PH collapses) | **Babai, quasipolynomial**; random graphs in linear time | No known speedup; non-abelian HSP | Excluded as a basis (no hard distribution known) |
-| LWE / SIS (lattices) | Exact SVP is (randomized reductions); the factors LWE reduces to are in NP ∩ coNP | 2^{Θ(n)} sieving | Subexponential only for special structure | Best-studied candidate; keep |
+| LWE / SIS (lattices) | Exact SVP is (randomized reductions); the factors LWE reduces to are in NP ∩ coNP | 2^{Θ(n)} sieving | Subexponential only for special structure. A forthcoming paper reportedly gives quasi-polynomial quantum algorithms for small-rank module lattices over power-of-two cyclotomics, unverified (see `THREAT_RH_DHSP.md`) | Plain LWE: keep. Module/ring variants: **on watch** |
 | LPN | Worst-case decoding is NP-hard (BMvT 1978) | BKW, 2^{O(n / log n)} | No known speedup beyond Grover-type | Keep |
 | Supersingular isogeny paths | No | Exponential (claw-finding) | Subexponential for commutative (CSIDH, Kuperberg) | SIDH broken in 2022 by torsion-point attacks; pure path-finding still standing |
 | Multivariate quadratic (MQ) | Yes (random MQ over GF(2)) | Gröbner bases, exponential | Grover only | Keep; schemes break often (Rainbow, 2022) |

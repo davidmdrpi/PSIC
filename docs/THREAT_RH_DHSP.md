@@ -20,7 +20,7 @@ models).
 | HQC (quasi-cyclic codes) | No | Moderate: cyclic ring `GF(2)[x]/(xⁿ−1)` is abelian structure | Guarded |
 | Classic McEliece (Goppa) | Yes (Goppa code) | Moderate: Goppa distinguishers exist at high rate | Guarded |
 | Hash-based signatures (SLH-DSA), FAEST (AES-based) | No | Only the hash or block cipher | **High** (symmetric primitives) |
-| LWE / module lattices (ML-KEM, ML-DSA) | ML-KEM: no; trapdoor signatures (Falcon): yes | High under this threat model: Regev (2004) gives a unique-SVP algorithm from a suitable dihedral coset-sampling algorithm | **Downgraded (scenario judgment)** |
+| LWE / module lattices (ML-KEM, ML-DSA) | ML-KEM: no; trapdoor signatures (Falcon): yes | High under this threat model: Regev (2004) gives a unique-SVP algorithm from a suitable dihedral coset-sampling algorithm. A forthcoming paper reportedly targets small-rank module lattices over power-of-two cyclotomics directly (see below) | **Downgraded (scenario judgment; on watch)** |
 | Random subset sum (density ≈ 1) | No | Moderate: Fourier analysis over `Z_N`, exponential sums | Moderate |
 | Graph isomorphism, code equivalence | No | High: `S_n` and monomial-group HSP | Low |
 | MQ schemes (UOV, MAYO, SNOVA), MinRank | Yes (oil-and-vinegar subspace) | High: Gröbner bases, invariants | Very low |
@@ -79,6 +79,34 @@ upper bounds. Deployed parameters need a separate cost estimate.
 | 2026-11-20 | Lean proof of RH and GRH for Dirichlet L-functions, AI-assisted | [Lean community post](https://leanprover-community.github.io/blog/posts/riemann-hypothesis/), [verification page](https://math.mit.edu/~drew/grh/) | Reported in review issue #1. **Not verified by PSIC** (hosts unreachable from the build environment) | GRH-conditional algorithms become unconditional (`FOURIER.md`) | None by itself; a theorem, not an attack |
 | 2026-11-25 | Unconditional Las Vegas factoring in expected time `L_N[1/3, 105]`, by Cogentic (Google Research) | [Manuscript README](https://github.com/google-research/google-research/blob/master/cogentic_research_papers/integer_factorization/README.md) | README read by PSIC: it states the claim and that a Lean 4 formalization "will be released in a companion submission". Not peer reviewed, formalization not yet public | Factoring (RSA): new *rigorous* asymptotic upper bound | Heuristic NFS has constant `(64/9)^{1/3} ≈ 1.92`. At RSA-2048, `(ln N)^{1/3}(ln ln N)^{2/3} ≈ 42`, so `L[1/3, 105] ≈ e^{4400}` against NFS `≈ e^{81}`. No practical change. RSA was already excluded (Shor) |
 | 2026-10 | Deterministic #k-SAT in `2^{O_k(n log log n/√log n)}`, refuting ETH (OpenAI preprint, as described) | [OpenAI post](https://openai.com/index/building-scientific-understanding-with-academic-communities/); analysis [arXiv:2611.00517](https://arxiv.org/abs/2611.00517) | Primary source not verified by PSIC (host unreachable). The arXiv analysis, read by PSIC, says the preprint states no constants | Asymptotic fixed-width SAT; any scheme whose security is argued via ETH | arXiv:2611.00517: the bound beats `2^n` only beyond `n ≈ 10^32` for hidden constant `C = 2` (`10^126` for `C = 3`). Applying it to a scheme needs the encoded instance size at the deployed parameters |
+| Forthcoming (announced 2026-11-30) | *Quasi-polynomial quantum algorithms for integral lattices and module lattices of small rank over power-of-two cyclotomic rings* | Title reported to PSIC by the repository owner. No preprint found on arXiv (searched 2026-11-30) | **Announced, unread, unverified** | Module lattices over `Z[x]/(x^n + 1)`, `n` a power of two: the ring behind ML-KEM and ML-DSA (`n = 256`, module rank 2–5) and Falcon (rank 2, NTRU) | Unknown until the paper appears. See "Pending lattice result" below for what would decide the impact |
+
+### Pending lattice result: what decides its impact
+
+If the forthcoming paper delivers what its title says, it is the most
+directly relevant result in this table. ML-KEM and ML-DSA use module rank
+2–5 over exactly these rings. Its impact depends on details the title
+does not settle:
+
+1. **Which problem.** Exact SVP, approximate SVP, BDD or unique-SVP, and
+   with what approximation factor. Attacks on Module-LWE embed an instance
+   into a module lattice of rank about `k + 1` and need BDD / unique-SVP
+   with **polynomial** factors. Quasi-polynomial time for subexponential
+   factors would extend the known ideal-lattice line of work (Cramer–
+   Ducas–Wesolowski, quantum `2^{Õ(√n)}` approximations for ideal-SVP in
+   cyclotomics). It would not by itself break ML-KEM.
+2. **Which rank.** Is "small rank" constant, and does it cover the rank of
+   the embedded MLWE / MSIS lattices at deployed parameters?
+3. **Modulus and structure.** Does it apply to the q-ary module lattices
+   used by the schemes, or only to "integral" lattices in a narrower sense?
+4. **Concrete cost.** Quasi-polynomial `2^{(log n)^c}` with its constants,
+   and the qubit and gate counts at `n = 256`.
+
+**Interim policy.** No PSIC rating changes on a title alone. Lattices are
+already downgraded under the RH/DHSP scenario, and the recommended stack
+below does not depend on lattices. If the paper confirms polynomial-factor
+BDD / unique-SVP for constant-rank modules over power-of-two cyclotomics,
+ML-KEM, ML-DSA and Falcon move to "excluded", alongside RSA under Shor.
 
 ## Recommended trapdoor-free stack
 
