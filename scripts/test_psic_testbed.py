@@ -212,7 +212,7 @@ class Authentication(unittest.TestCase):
     def test_seal_binds_every_field_and_direction(self):
         key = secrets.token_bytes(32)
         msg = {"type": "CIPHERTEXT", "profile": 2, "round": "ab" * 16, "seed": "cd" * 32,
-               "ciphertext": "ef" * 64, "key_slot": 7, "key_epoch": "0"}
+               "ciphertext": "ef" * 64, "key_slot": 7, "key_epoch": "0", "key_mode": "one-use"}
         sealed = net.seal(msg, key, "ciphertext alice->bob", net.CT_FIELDS)
         self.assertTrue(net.opens(sealed, key, "ciphertext alice->bob", net.CT_FIELDS))
         self.assertIn("key_slot", net.CT_FIELDS)
@@ -224,6 +224,30 @@ class Authentication(unittest.TestCase):
         self.assertFalse(net.opens(sealed, key, "ciphertext bob->alice", net.CT_FIELDS))
         self.assertFalse(net.opens(sealed, secrets.token_bytes(32), "ciphertext alice->bob", net.CT_FIELDS))
         self.assertFalse(net.opens(dict(sealed, tag=None), key, "ciphertext alice->bob", net.CT_FIELDS))
+
+    def test_authentic_context_must_match_local_key_mode(self):
+        key = secrets.token_bytes(32)
+        fields = {"profile": 2, "round": "11" * 16, "seed": "22" * 32,
+                  "key_slot": 0, "key_epoch": "lab", "key_mode": "one-use"}
+        for context, bound in (("seed beacon->bob", net.SEED_FIELDS),
+                               ("ciphertext alice->bob", net.CT_FIELDS)):
+            self.assertIn("key_mode", bound)
+            msg = net.seal(dict(fields, ciphertext="33" * 64), key, context, bound)
+            self.assertTrue(net.opens(msg, key, context, bound))
+            self.assertTrue(net.matches_schedule(msg, 0, "lab", "one-use"))
+            self.assertFalse(net.matches_schedule(msg, 0, "lab", "reuse"))
+
+    def test_role_credentials_are_exclusive_and_distinct(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = net.keygen(d)["bob"]
+            original = json.loads(path.read_text())
+            for link in ("beacon-alice", "alice-bob"):
+                with self.subTest(link=link):
+                    data = dict(original, keys=dict(original["keys"]))
+                    data["keys"][link] = data["keys"]["broadcast"]
+                    path.write_text(json.dumps(data))
+                    with self.assertRaises(ValueError):
+                        net.require_creds(path, "bob")
 
     def test_required_credentials(self):
         with tempfile.TemporaryDirectory() as d:
@@ -600,6 +624,14 @@ class EndToEnd(unittest.TestCase):
         self.assertRegex(control["detail"], r"^[1-9]\d*/[1-9]\d* eligible")
         self.assertTrue(names["journaled events: no round has two emissions or two acceptances (across restarts)"]["ok"])
         self.assertTrue(any(r.get("open_slots") for r in report["reports"]))  # slot faults were exercised
+
+        # Losing the control must fail the check without shrinking its denominator.
+        rows = report["reports"]
+        eligible = next(r for r in rows if r["alice"] and r["alice"]["key_slot"] == r["key_index"])
+        del eligible["commits"]["recorder-control"]
+        _, checks = tb.soak_summary(rows, [], "one-use", verify_control=True)
+        result = next(ok for name, ok, _ in checks if name == control["name"])
+        self.assertIs(result, False)
 
 
 @unittest.skipUnless(hasattr(os, "geteuid") and os.geteuid() == 0 and shutil.which("ip"),

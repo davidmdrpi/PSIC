@@ -47,8 +47,8 @@ One round:
 2. Each receiver's **gate** starts a storage-phase child process. The child joins the multicast group, signals *joined* with one byte, receives and verifies the round's datagrams, and writes its carry to stdout. Then it exits. Once every child has joined, the coordinator tells the broadcaster `GO`.
 3. The gate counts the child's output and enforces the cap. It replies `COMMIT {status, reason, carried_bytes, composition, storage_closed, reception stats}`. If any control message arrives while the child is still running, the gate aborts the round.
 4. All commits are in and the broadcaster has reported `SENT`, so storage is closed. The coordinator sends `PROBE`, and each recorder listens for the round's broadcast again. Nothing may arrive.
-5. The coordinator draws the seed with `secrets.token_bytes(6208)` and sends `SEED {profile, round, seed}`, authenticated separately to Alice and to Bob. The recorders get the same seed unauthenticated.
-6. Alice verifies the seed's tag and checks her ledger. She appends the round, broadcast digest and seed digest (fsync) **before** computing and sending `CIPHERTEXT {profile, round, seed digest, ciphertext}`, which is authenticated under the Alice–Bob key.
+5. The coordinator draws the seed with `secrets.token_bytes(6208)` and sends `SEED {profile, round, seed, key_slot, key_epoch, key_mode}`, authenticated separately to Alice and to Bob. The recorders get the same seed unauthenticated.
+6. Alice verifies the seed's tag and checks her ledger. She appends the round, broadcast digest and seed digest (fsync) **before** computing and sending `CIPHERTEXT {profile, round, seed digest, ciphertext, key_slot, key_epoch, key_mode}`, which is authenticated under the Alice–Bob key.
 7. The coordinator relays the ciphertext to Bob and the recorders. Bob verifies the tag and the bindings, records the ciphertext in his ledger, and only then releases the plaintext. A ciphertext that arrives before Bob's seed is held until the seed arrives.
 8. Test only: keys are disclosed to the recorders on the schedule below, and each recorder tries to recover the record.
 
@@ -61,10 +61,10 @@ The coordinator also uses lab-plane messages (`OPEN`, `SYNC`, `CLOSE`, `RESULT`)
 | Credential | Held by | Authenticates |
 |---|---|---|
 | `broadcast` | broadcaster, alice, bob | every broadcast datagram (or TCP frame) |
-| `beacon-alice` / `beacon-bob` | coordinator and that receiver | the public seed, binding the profile, round id, seed, key slot and key epoch |
-| `alice-bob` | alice, bob | the ciphertext, end to end, binding the profile, round id, seed digest, ciphertext, key slot and key epoch |
+| `beacon-alice` / `beacon-bob` | coordinator and that receiver | the public seed, binding the profile, round id, seed, key slot, epoch and key-use mode |
+| `alice-bob` | alice, bob | the ciphertext, end to end, binding the profile, round id, seed digest, ciphertext, key slot, epoch and key-use mode |
 
-Every role validates its credentials file before it starts (`require_creds`). The file must be for that role, contain every link the role holds, and hold 32-byte keys. An honest receiver with a gap refuses to run, and an honest storage child refuses to parse an unauthenticated broadcast. That path is for recorders only.
+Every role validates its credentials file before it starts (`require_creds`). The file must be for that role, contain exactly the links assigned to that role, and use a distinct 32-byte key for each link. An honest receiver with a gap refuses to run, and an honest storage child refuses to parse an unauthenticated broadcast. That path is for recorders only.
 
 The coordinator relays the ciphertext but does not hold `alice-bob`. It can drop or replay a ciphertext, but it cannot forge or alter one. Tags are HMAC-SHA256 with domain separation (`PSIC-testbed/2|<context>|…`) and constant-time comparison. Integrity is therefore computational.
 
@@ -117,7 +117,7 @@ In the single-host runs, the control connections are loopback TCP sockets betwee
 * **Datagram (≤ 1,267 bytes):** `"PSICDG02"` ‖ profile ‖ round id (16) ‖ index (u16) ‖ count (u16) ‖ offset (u32) ‖ length (u16) ‖ payload (≤ 1,200) ‖ HMAC-SHA256 tag (32). There are 105 datagrams per broadcast.
 * **TCP frame (125,093 bytes; `--transport tcp`):** `"PSICBC01"` ‖ profile ‖ round id ‖ length ‖ broadcast ‖ SHA-256 ‖ HMAC tag.
 * **Carry:** tag (1) ‖ round id (16) ‖ SHA-256 of the broadcast (32) ‖ body. Every byte is counted. For recorders, the join byte is counted too.
-* **Seed and ciphertext:** JSON messages, each carrying a `tag` over its bound fields (`SEED_FIELDS`, `CT_FIELDS` in `psic_net.py`), including the key slot and epoch.
+* **Seed and ciphertext:** JSON messages, each carrying a `tag` over its bound fields (`SEED_FIELDS`, `CT_FIELDS` in `psic_net.py`), including the key slot, provisioning epoch and key-use mode. Receivers require all three to match their storage commitment before consuming the ledger. Update the beacon and both receivers together when changing this wire format.
 
 ## Storage accounting
 
@@ -179,7 +179,7 @@ The gate checks:
 * zero duplicate accepted records (no round or pad accepted twice), across restarts;
 * no round, broadcast or seed used for two ciphertexts;
 * from the receivers' own journals, no round with two emissions or two acceptances, with the journals agreeing with the reports;
-* the full-recording control reconstructs the record in every eligible round (Alice emitted under the round's key and the control committed). The denominator is reported, and a missing result fails;
+* the full-recording control reconstructs the record in every round where Alice emitted under the disclosed key. A missing commitment or recovery result counts as a failure. Disabling the control or key disclosure marks this check as skipped;
 * **liveness**: every round with only benign faults (datagram duplication or reordering, seed replay or delay, ciphertext duplication or replay) delivers the record;
 * all the recorder and key-schedule checks above.
 
@@ -187,7 +187,7 @@ It reports the abort rate with causes, seed-release timing, receiver memory and 
 
 ### Result: 10,000 rounds
 
-`soak --rounds 10000 --fault-seed 2026` ran over multicast with all four participants, at commit 040b167, and took 42 minutes on one host. It includes the key-slot faults, journal-based event counting and the full-recording control check. Every check passes:
+`soak --rounds 10000 --fault-seed 2026` ran over multicast with all four participants, at commit 040b167, and took 42 minutes on one host. It includes the key-slot faults, journal-based event counting and the full-recording control check used at that commit. The current check also counts a missing control commitment as a failed recovery whenever Alice emitted under the disclosed slot. Every check passes:
 
 | Check | Result |
 |---|---|

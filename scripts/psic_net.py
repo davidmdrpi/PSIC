@@ -75,9 +75,14 @@ def require_creds(path: str | Path | None, role: str) -> dict[str, bytes]:
     if path is None:
         raise ValueError(f"{role}: a credentials file is required")
     data = json.loads(Path(path).read_text())
-    if data.get("role") != role:
+    if not isinstance(data, dict) or not isinstance(data.get("keys"), dict):
+        raise ValueError(f"{role}: invalid credentials file")
+    if role not in CRED_ROLES or data.get("role") != role:
         raise ValueError(f"{path} holds credentials for {data.get('role')!r}, not {role!r}")
-    keys = {link: bytes.fromhex(k) for link, k in data.get("keys", {}).items()}
+    try:
+        keys = {link: bytes.fromhex(k) for link, k in data["keys"].items()}
+    except (ValueError, TypeError):
+        raise ValueError(f"{role}: invalid credential encoding") from None
     needed = {link for link, holders in LINKS.items() if role in holders}
     missing = sorted(needed - set(keys))
     if missing:
@@ -85,7 +90,11 @@ def require_creds(path: str | Path | None, role: str) -> dict[str, bytes]:
     short = sorted(link for link in needed if len(keys[link]) != 32)
     if short:
         raise ValueError(f"{role}: credentials {short} are not 32-byte keys")
-    return {link: keys[link] for link in needed}
+    if keys.keys() != needed:
+        raise ValueError(f"{role}: credentials file contains unexpected links")
+    if len(set(keys.values())) != len(keys):
+        raise ValueError(f"{role}: links require distinct credentials")
+    return keys
 
 
 def load_creds(path: str | Path | None) -> dict[str, bytes]:
@@ -117,8 +126,14 @@ def verify(key: bytes | None, context: str, fields: dict, claimed: str | None) -
 
 # The sampling-key slot (and provisioning epoch) the round uses is bound into
 # both tags, so a receiver that committed under another slot fails closed.
-SEED_FIELDS = ("profile", "round", "seed", "key_slot", "key_epoch")
-CT_FIELDS = ("profile", "round", "seed", "ciphertext", "key_slot", "key_epoch")  # "seed": its SHA-256
+SEED_FIELDS = ("profile", "round", "seed", "key_slot", "key_epoch", "key_mode")
+CT_FIELDS = ("profile", "round", "seed", "ciphertext", "key_slot", "key_epoch", "key_mode")  # "seed": its SHA-256
+
+
+def matches_schedule(msg: dict, slot: int, epoch: str, mode: str) -> bool:
+    """Check the authenticated schedule against the local storage commitment."""
+    return (type(msg.get("key_slot")) is int and msg["key_slot"] == slot
+            and msg.get("key_epoch") == epoch and msg.get("key_mode") == mode)
 
 
 def seal(msg: dict, key: bytes, context: str, fields: tuple[str, ...]) -> dict:

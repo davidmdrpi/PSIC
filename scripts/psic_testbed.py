@@ -959,9 +959,10 @@ def participant_round(ctrl: Conn, opened: dict, args, keys: list[bytes] | None,
            "key_slot": opened.get("key_index", 0), "events": {"emit": 0, "accept": 0}}
     key = None
     index = opened.get("key_index", 0)
-    one_use = opened.get("key_mode", "one-use") == "one-use"
+    key_mode = opened["key_mode"]
+    one_use = key_mode == "one-use"
     if honest:
-        if index >= len(keys):
+        if type(index) is not int or not 0 <= index < len(keys):
             raise SystemExit(f"{name}: the key file has no key #{index}")
         key = keys[index]
     else:
@@ -1082,12 +1083,12 @@ def participant_round(ctrl: Conn, opened: dict, args, keys: list[bytes] | None,
             if srid != rid or len(sval) != SEED_BYTES or msg.get("profile") != PROFILE_ID:
                 res["alarms"].append("seed for another round ignored")
                 continue
-            if honest and (msg.get("key_slot") != index or msg.get("key_epoch") != args.key_epoch):
+            if honest and not net.matches_schedule(msg, index, args.key_epoch, key_mode):
                 # The beacon authenticated another key slot than the one this
                 # receiver committed under: its sample is not this round's.
-                res["alarms"].append("authenticated seed names another key slot")
+                res["alarms"].append("authenticated seed names another key schedule")
                 if state in ("committed", "seeded"):
-                    state, reason, seed = "aborted", "authenticated seed for a different key slot", None
+                    state, reason, seed = "aborted", "authenticated seed for a different key schedule", None
                 continue
             if state == "committed":
                 if ledger is not None and (c := ledger.conflict(seed_digest=sha256(sval))):
@@ -1107,7 +1108,7 @@ def participant_round(ctrl: Conn, opened: dict, args, keys: list[bytes] | None,
                     # round id, seed, ciphertext (and key, in tests).
                     out = {"type": "CIPHERTEXT", "profile": PROFILE_ID, "round": rid.hex(),
                            "seed": inputs[2].hex(), "ciphertext": ct.hex(),
-                           "key_slot": index, "key_epoch": args.key_epoch}
+                           "key_slot": index, "key_epoch": args.key_epoch, "key_mode": key_mode}
                     journal(args.journal, "emit", rid.hex(), inputs[2].hex())
                     res["events"]["emit"] += 1
                     ctrl.send(net.seal(out, creds["alice-bob"], "ciphertext alice->bob", net.CT_FIELDS))
@@ -1137,10 +1138,10 @@ def participant_round(ctrl: Conn, opened: dict, args, keys: list[bytes] | None,
             if msg["round"] != rid.hex() or msg.get("profile") != PROFILE_ID:
                 res["alarms"].append("authentic ciphertext for another round ignored")
                 continue
-            if msg.get("key_slot") != index or msg.get("key_epoch") != args.key_epoch:
-                res["alarms"].append("authentic ciphertext names another key slot")
+            if not net.matches_schedule(msg, index, args.key_epoch, key_mode):
+                res["alarms"].append("authentic ciphertext names another key schedule")
                 if state in ("committed", "seeded"):
-                    state, reason = "aborted", "authenticated ciphertext for a different key slot"
+                    state, reason = "aborted", "authenticated ciphertext for a different key schedule"
                 continue
             if state == "committed":  # arrived before the seed: hold it
                 if pending_ct is None:
@@ -1424,7 +1425,7 @@ class Coordinator:
 
     def seed_for(self, name: str, round_id: bytes, seed: bytes, slot: int) -> dict:
         msg = {"type": "SEED", "profile": PROFILE_ID, "round": round_id.hex(), "seed": seed.hex(),
-               "key_slot": slot, "key_epoch": self.key_epoch}
+               "key_slot": slot, "key_epoch": self.key_epoch, "key_mode": self.key_mode}
         if name in HONEST:
             msg = net.seal(msg, self.creds[f"beacon-{name}"], f"seed beacon->{name}", net.SEED_FIELDS)
         return msg
@@ -1919,9 +1920,9 @@ def evaluate(scenario: str, reports: list[dict], events: list[dict],
             check("Alice was restarted after emitting round 1's ciphertext",
                   first["alice"]["status"] == "killed")
     if scenario == "slot-mismatch":
-        expect = ["authenticated seed for a different key slot",
-                  "authenticated ciphertext for a different key slot",
-                  "authenticated ciphertext for a different key slot"]
+        expect = ["authenticated seed for a different key schedule",
+                  "authenticated ciphertext for a different key schedule",
+                  "authenticated ciphertext for a different key schedule"]
         got = [x["bob"]["reason"] for x in res]
         check("Bob accepted nothing when a receiver committed under another key slot", not accepted)
         check("each disagreement was caught by the authenticated slot binding", got == expect, str(got))
@@ -1936,7 +1937,7 @@ def pct(values: list[float], q: float) -> float | None:
 
 
 def soak_summary(reports: list[dict], events: list[dict], key_mode: str,
-                 journals: dict | None = None) -> tuple[dict, list]:
+                 journals: dict | None = None, *, verify_control: bool) -> tuple[dict, list]:
     checks: list[tuple[str, bool | None, str]] = []
 
     def check(name: str, ok: bool | None, detail: str = "") -> None:
@@ -1953,17 +1954,20 @@ def soak_summary(reports: list[dict], events: list[dict], key_mode: str,
     for name, ok, detail in full:
         if name.startswith(("bounded recorder", "replay probe", "no key reached")):
             checks.append((name, ok, detail))
-    if any("recorder-control" in r["results"] for r in reports):
-        # Eligible: Alice emitted under the round's own slot and the control committed.
-        eligible = [r for r in reports if r["alice"] and r["alice"].get("key_slot") == r["key_index"]
-                    and r["commits"].get("recorder-control", {}).get("status") == "committed"]
+    if verify_control:
+        # The full recorder receives the original transcript, even when Bob's delivery fails.
+        eligible = [r for r in reports if r["alice"] and r["alice"].get("key_slot") == r["key_index"]]
         results = [r["results"].get("recorder-control", {}) for r in eligible]
         missing = sum(1 for x in results if x.get("recovery", "untested") == "untested")
-        ok = sum(1 for x in results if x.get("record_ok"))
+        ok = sum(1 for r, x in zip(eligible, results)
+                 if r["commits"].get("recorder-control", {}).get("status") == "committed" and x.get("record_ok"))
         check("full-recording control reconstructed the record in every eligible round",
               (ok == len(eligible) and not missing) if eligible else None,
-              f"{ok}/{len(eligible)} eligible rounds (Alice emitted under the round's key, control committed)"
+              f"{ok}/{len(eligible)} eligible rounds (Alice emitted under the round's key)"
               + (f"; {missing} results missing" if missing else ""))
+    else:
+        check("full-recording control reconstructed the record in every eligible round",
+              None, "control or disclosure disabled")
     causes = Counter()
     for r in reports:
         if r in delivered:
@@ -2293,7 +2297,8 @@ def soak_main(args) -> int:
         finally:
             lab.close()
         journals = lab.journals()
-    summary, checks = soak_summary(reports, lab.coord.events, "one-use", journals)
+    summary, checks = soak_summary(reports, lab.coord.events, "one-use", journals,
+                                   verify_control=bool(recorders) and not args.no_disclose)
     summary["wall_seconds"] = round(time.monotonic() - t0, 1)
     summary["fault_seed"] = args.fault_seed
     print(render_soak(summary, checks, args.transport))
