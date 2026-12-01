@@ -156,7 +156,28 @@ It reports the abort rate with causes, seed-release timing, receiver memory and 
 
 ### Result: 10,000 rounds
 
-_The 10,000-round run is in progress; its results will be recorded here._
+`soak --rounds 10000 --fault-seed 2026` over multicast, with all four participants, took 40 minutes on one host. Every check passes. The run was repeated after the memory-measurement fix below, with identical integrity results; the fault plan is deterministic in the seed.
+
+| Check | Result |
+|---|---|
+| Silently corrupted records | **0** (7,442 accepted, all exact) |
+| Duplicate accepted records | **0** (7,442 acceptances, 7,442 distinct rounds, across 482 kills and restarts) |
+| Pad inputs used for two ciphertexts | none (9,097 ciphertexts) |
+| Benign-fault rounds delivered (liveness) | 6,478 / 6,478 |
+| Bounded recorder | largest carry 6,218 B ≤ 6,250 B. The replay probe found nothing in 10,000/10,000 rounds, and no record was recovered after per-round key disclosure. |
+| Key schedule | 10,000 independent keys, each disclosed after its own round's commitments |
+
+| Measurement | Value |
+|---|---|
+| Abort rate | 25.6% (2,558 rounds), at a 50% fault rate and a 5% kill rate |
+| Abort causes | ciphertext tampered or dropped 650; seed dropped or tampered 778; incomplete broadcast (datagram loss or tampering) 558; duplicate seed 156; kill after commitment 244; the rest are combinations of these |
+| Valid-message latency, Bob, seed arrival → accepted record | p50 4.7 ms, p95 6.9 ms, max 45 ms. This includes two fsync'd ledger writes and the relay. |
+| Seed release after the coordinator held every storage report | p50 0.11 ms, p95 0.19 ms |
+| Seed release after the last storage child was reaped (wall clock, same host) | p50 0.43 ms, p95 0.78 ms, max 15 ms |
+| Honest receiver protocol state | carry 6,193 B; reorder buffer peak 20,400 B (16-datagram window) |
+| Receiver memory | Recorder gates stay flat at about 27–28 MB. Honest storage children peak at 26.7 MB. Alice's and Bob's gates grow from 27.7 to 34.8 MB over 10,000 rounds, about 0.7 KB per consumed round. That is the ledger's in-memory index of round, broadcast and seed digests, which grows linearly by design. |
+
+Memory is measured from `/proc` (`VmHWM`, `VmRSS`), per address space. The first run used `ru_maxrss`, which survives `exec`, so receivers restarted from the coordinator reported its growing size (about 300 MB) as their own.
 
 ## Separate hosts
 
