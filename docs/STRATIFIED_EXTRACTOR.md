@@ -1,4 +1,8 @@
-# A 200-bit secret for a 256-bit pad
+# Stratified key expansion for 256-bit and 512-bit pads
+
+Both profiles use a uniform million-bit broadcast, a 50,000-bit classical storage bound, and an independent public seed drawn after storage. The first construction below gives a 256-bit pad; the [second profile](#a-192-bit-key-for-a-512-bit-pad) gives a 512-bit pad.
+
+## A 200-bit key for a 256-bit pad
 
 In the classical, one-use game of `PSIC.KeyExpansion`, a uniform 200-bit secret selects 30,720 bits of a uniform million-bit broadcast. A public seed then hashes the retained sample into a 256-bit pad. If the adversary commits to at most 50,000 stored bits before learning the key and the independent seed, its distinguishing advantage between any two messages is at most $2^{-128}$.
 
@@ -28,7 +32,7 @@ checks both budgets.
 | Storage theorem | `KeyExpansion.bsm_of_extractor_params`, applied in `StratifiedKey.stratified_bsm` |
 | Reuse over `T` fresh broadcasts (beyond this document) | `KeyReuse.stratified_reuse`: advantage `≤ T · 2^{-128}` |
 
-## Construction
+### Construction
 
 Lay out the first 983,040 broadcast bits as 40 rows of 32 consecutive blocks of 768 bits. Ignore the remaining 16,960 bits. The secret supplies an independent, uniform five-bit column in each row. Read that block as the broadcast passes, then concatenate the 40 selected blocks in row order. Let $Y$ denote the resulting 30,720-bit string.
 
@@ -40,7 +44,7 @@ These are the entries of a binary Toeplitz matrix. For any two different samples
 
 The sample occupies 3,840 bytes. The secret is 25 bytes and the pad is 32 bytes. The public seed can be sent in 3,872 bytes with one unused bit. The sample positions must stay private during storage commitment. The joint view used below discloses both the secret and the public seed afterward.
 
-## Finite proof for every flat source
+### Finite proof for every flat source
 
 Fix any $A\subseteq\{0,1\}^{1000000}$ with $|A|\ge2^{949870}$ and let $X$ be uniform on $A$. All prefix probabilities below are taken under this distribution. The counting argument allows arbitrary dependence among its bits.
 
@@ -67,8 +71,40 @@ $$ \mathbb E_z\sum_v(q_z(v)-a/L)^2
 
 Cauchy–Schwarz, first over the outputs and then over the uniform seed, gives $\mathbb E_z\frac12\sum_v|q_z(v)-a/L|\le\tfrac12\sqrt{L u a}\le\tfrac12\sqrt{L u}=:p_3\le2^{-132}$. On the complementary mass the corresponding distance costs at most $1-a$. Averaging over the key costs at most $p_1+p_2$ for that term. Averaging conditional distances is exactly the joint statistical distance when the output is accompanied by both uniform seeds. Therefore the distance between $(K,Z,H_Z(Y))$ and $(K,Z,U_{256})$ is at most $p_1+p_2+p_3\le3\cdot2^{-132}<2^{-130}$. This covers every Boolean distinguisher in `Extracts`.
 
-## Apply the repository's storage theorem
+### Apply the repository's storage theorem
 
 Take $s=50000$, $\tau=2^{949870}$ and $\varepsilon=\delta=2^{-130}$. Then $\tau 2^s=\delta 2^{1000000}$ exactly. The conclusion of `bsm_of_extractor_params` gives message-pair advantage at most $2(\varepsilon+\delta)=2^{-128}$. This is **56 bits of net expansion per use** when counting secret bits. It assumes the broadcast is uniform and that the late public seed is independently uniform. Reuse with the same broadcast or correlated seeds would require its own joint-view analysis.
 
 Run `python scripts/stratified_extractor.py` to check the three finite inequalities and the Lean budget. The proof uses the sample-then-extract approach and two-universal hashing. The constants above come from the block counts in steps 1–3. [Vadhan, locally computable extractors](https://people.seas.harvard.edu/~salil/research/localext-abs.html) · [Leftover hash lemma](https://crypto.stanford.edu/pbc/notes/crypto/session.html)
+
+## A 192-bit key for a 512-bit pad
+
+Both profiles use a uniform million-bit broadcast and allow 50,000 bits of classical storage. The 512-bit profile spends more reads and fresh public randomness to produce a longer pad.
+
+| Quantity per round | 256-bit pad | 512-bit pad |
+|---|---:|---:|
+| Rows × columns × bits per block | 40 × 32 × 768 | 48 × 16 × 1,024 |
+| Secret key bits | 200 | 192 |
+| Broadcast bits read | 30,720 | 49,152 |
+| Independent public seed bits after storage | 30,975 | 49,663 |
+| Pad bits minus key bits for one use | 56 | 320 |
+
+For the 512-bit pad, each four-bit key digit selects one block from its row. There are 768 blocks and 213,568 unused broadcast bits. Call a realized block value heavy when its conditional probability exceeds $2^{-400}$. With cutoff 99, the three terms in the extractor error satisfy
+
+- heavy strings: $p_1 \le 2^{50130+768-99(1024-400)}=2^{-10878}$,
+- fewer than two light selections on the remaining strings: $p_2 \le 48(98/752)^{47}<2^{-132}$,
+- hashing the good mass: $p_3 \le 48\sqrt{2^{512}}\,2^{-400}<2^{-138}$.
+
+Their sum is below $2^{-130}$. The storage reduction gives message-pair advantage at most $2^{-128}$. Across $T$ fresh independent broadcasts and late independent seeds, the same key gives advantage at most $T/2^{128}$ for two fixed equal-length message sequences, with adaptive classical storage and final key disclosure.
+
+The Lean statements are `stratified_extractsQ`, `stratified_bsm` and `stratified_reuse` in [PSIC.StratifiedKey512](../PSIC/StratifiedKey512.lean). The Python reference implements both profiles. Existing callers default to `PAD_256`. For the 512-bit profile, supply a 24-byte shared key and a callback `read_at(byte_offset, byte_count)` during broadcast reception:
+
+```python
+from scripts.stratified_extractor import PAD_512, extract_pad, sample_blocks
+
+sample = sample_blocks(secret, read_at, profile=PAD_512)
+# After the storage commitment, both parties receive the same fresh public seed.
+pad = extract_pad(sample, public_seed, profile=PAD_512)
+```
+
+The sample is 6,144 bytes and the pad is 64 bytes. The public seed occupies 6,208 bytes; its high padding bit is ignored.

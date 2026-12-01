@@ -1,63 +1,81 @@
-"""Reference implementation and integer certificates for the one-use extractor.
+"""Byte-level reference and exact arithmetic checks for the two stratified extractors.
 
-Carried over from draft PR #2 (commit 2e4284b), which is closed as superseded.
-The security proof is mechanized in Lean: `PSIC.StratifiedKey.stratified_extracts`
-and `PSIC.StratifiedKey.stratified_bsm` (general argument in `PSIC/BlockSampler.lean`).
-
-Two error budgets reach the same target:
-
-* `verify_certificate` checks the budget of the written proof in
-  `docs/STRATIFIED_EXTRACTOR.md`: C(40,2) = 780 block pairs and the 1/2
-  total-variation factor, each error <= 2^-132.
-* `verify_lean_certificate` checks the looser budget used in Lean: all
-  40^2 = 1,600 ordered row pairs and no 1/2 factor (hashing term 2^-138).
-  Total 2^-2158 + 40 (107/1248)^39 + 2^-138 < 2^-130.
-
-Both give `Extracts` error <= 2^-130 and BSM advantage <= 2^-128.
-Bit order matches the Lean map: broadcast bit 768*block + t, sample bit
-768*row + t, and pad bit i = XOR_j Y_j z_{j + 255 - i}.
+Bit zero is the low bit of the first byte. The Toeplitz entry for sample
+bit j and output bit i is seed bit j + output_bits - 1 - i. The two
+profiles correspond to PSIC.StratifiedKey and PSIC.StratifiedKey512.
 """
 
 from collections.abc import Callable
+from dataclasses import dataclass
 from math import comb
 
 
-ROWS = 40
-COLUMNS = 32
-BLOCK_BYTES = 96
-SAMPLE_BYTES = ROWS * BLOCK_BYTES
-OUTPUT_BITS = 256
-SEED_BITS = 8 * SAMPLE_BYTES + OUTPUT_BITS - 1
+@dataclass(frozen=True)
+class Profile:
+    rows: int
+    column_bits: int
+    block_bytes: int
+    output_bytes: int
+
+    @property
+    def columns(self) -> int:
+        return 1 << self.column_bits
+
+    @property
+    def sample_bytes(self) -> int:
+        return self.rows * self.block_bytes
+
+    @property
+    def output_bits(self) -> int:
+        return 8 * self.output_bytes
+
+    @property
+    def seed_bits(self) -> int:
+        return 8 * self.sample_bytes + self.output_bits - 1
 
 
-def sample_blocks(secret: bytes, read_at: Callable[[int, int], bytes]) -> bytes:
+PAD_256 = Profile(rows=40, column_bits=5, block_bytes=96, output_bytes=32)
+PAD_512 = Profile(rows=48, column_bits=4, block_bytes=128, output_bytes=64)
+
+# Original module constants describe the default profile.
+ROWS = PAD_256.rows
+COLUMNS = PAD_256.columns
+BLOCK_BYTES = PAD_256.block_bytes
+SAMPLE_BYTES = PAD_256.sample_bytes
+OUTPUT_BITS = PAD_256.output_bits
+SEED_BITS = PAD_256.seed_bits
+
+
+def sample_blocks(
+    secret: bytes, read_at: Callable[[int, int], bytes], *, profile: Profile = PAD_256
+) -> bytes:
     """Read one block per row, in stream order. Offsets and lengths are bytes."""
-    if len(secret) != 25:
-        raise ValueError("the secret must contain exactly 200 bits")
+    key_bits = profile.rows * profile.column_bits
+    if len(secret) != (key_bits + 7) // 8:
+        raise ValueError(f"the secret must contain exactly {key_bits} bits")
     packed_columns = int.from_bytes(secret, "little")
     sample = bytearray()
-    for row in range(ROWS):
-        column = (packed_columns >> (5 * row)) & (COLUMNS - 1)
-        offset = (row * COLUMNS + column) * BLOCK_BYTES
-        block = read_at(offset, BLOCK_BYTES)
-        if len(block) != BLOCK_BYTES:
+    for row in range(profile.rows):
+        column = (packed_columns >> (profile.column_bits * row)) & (profile.columns - 1)
+        offset = (row * profile.columns + column) * profile.block_bytes
+        block = read_at(offset, profile.block_bytes)
+        if len(block) != profile.block_bytes:
             raise ValueError("incomplete broadcast block")
         sample.extend(block)
     return bytes(sample)
 
 
-def extract_pad(sample: bytes, public_seed: bytes) -> bytes:
-    """Supply fresh independent public randomness after storage has closed."""
-    if len(sample) != SAMPLE_BYTES or len(public_seed) != (SEED_BITS + 7) // 8:
+def extract_pad(sample: bytes, public_seed: bytes, *, profile: Profile = PAD_256) -> bytes:
+    """Hash the retained sample with fresh independent randomness drawn after storage."""
+    if len(sample) != profile.sample_bytes or len(public_seed) != (profile.seed_bits + 7) // 8:
         raise ValueError("incorrect sample or public seed length")
-    # The high padding bit of the last seed byte is outside the matrix.
-    diagonals = int.from_bytes(public_seed, "little") & ((1 << SEED_BITS) - 1)
+    diagonals = int.from_bytes(public_seed, "little") & ((1 << profile.seed_bits) - 1)
     bits = int.from_bytes(sample, "little")
     pad = 0
-    for row in range(OUTPUT_BITS):
-        selected = bits & (diagonals >> (OUTPUT_BITS - 1 - row))
-        pad |= (selected.bit_count() % 2) << row
-    return pad.to_bytes(OUTPUT_BITS // 8, "little")
+    for i in range(profile.output_bits):
+        selected = bits & (diagonals >> (profile.output_bits - 1 - i))
+        pad |= (selected.bit_count() % 2) << i
+    return pad.to_bytes(profile.output_bytes, "little")
 
 
 def verify_certificate() -> None:
@@ -101,9 +119,28 @@ def verify_lean_certificate() -> None:
         raise ArithmeticError("Lean total error")
 
 
+def verify_512_certificate() -> None:
+    """Check the three finite bounds used by PSIC.StratifiedKey512."""
+    rows, columns, block_bits = PAD_512.rows, PAD_512.columns, 8 * PAD_512.block_bytes
+    cutoff, heavy_bits, output_bits = 99, 400, PAD_512.output_bits
+    # Bound the binomial coefficient by 2^(rows * columns), as in Lean.
+    heavy_exponent = 50_130 + rows * columns - cutoff * (block_bits - heavy_bits)
+    if heavy_exponent != -10_878:
+        raise ArithmeticError("512-bit profile: heavy-string bound")
+    if (rows * (cutoff - 1) ** (rows - 1)) << 132 >= ((rows - 1) * columns) ** (rows - 1):
+        raise ArithmeticError("512-bit profile: sampler bound")
+    if (rows**2 << (output_bits + 2 * 138)) >= 1 << (2 * heavy_bits):
+        raise ArithmeticError("512-bit profile: hashing bound")
+    # Compare the three upper bounds against 2^-130 at a common denominator.
+    if 1 + (1 << (10_878 - 132)) + (1 << (10_878 - 138)) >= 1 << (10_878 - 130):
+        raise ArithmeticError("512-bit profile: total error")
+
+
 if __name__ == "__main__":
     verify_certificate()
     print("Written proof (780 pairs, 1/2 factor): three errors <= 2^-132.")
     verify_lean_certificate()
     print("Lean budget (1,600 pairs, no 1/2 factor): total < 2^-130.")
     print("Extracts error <= 2^-130. BSM advantage <= 2^-128.")
+    verify_512_certificate()
+    print("192-bit key / 512-bit pad: extractor error < 2^-130 and BSM advantage <= 2^-128.")
