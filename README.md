@@ -197,8 +197,10 @@ adversary that has proved RH and solved the dihedral HSP.
    leakage lemma and the reduction from BSM to any strong extractor are
    proved (`KeyExpansion`). Milestones M1–M4 (min-entropy sources,
    averaging samplers, the sampling lemma, the leftover hash lemma) are in
-   [`docs/KEY_EXPANSION.md`](docs/KEY_EXPANSION.md). Key expansion is not
-   claimed until a short-key extractor is proved to satisfy `Extracts`.
+   [`docs/KEY_EXPANSION.md`](docs/KEY_EXPANSION.md). A [concrete local extractor](docs/STRATIFIED_EXTRACTOR.md) uses 200 secret
+   bits to produce a 256-bit pad at 5% storage on a million-bit broadcast.
+   Its finite mathematical proof and exact parameter checks are available.
+   The extractor map is defined in Lean and its security proof is pending.
 3. Merkle puzzles and the Barak–Mahmoody quadratic-gap optimality result
    in the random-oracle model.
 4. Information-theoretic MACs (Wegman–Carter) with universal hashing.

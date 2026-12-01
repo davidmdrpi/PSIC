@@ -12,7 +12,7 @@ secure against an adversary who stores `s < N` bits of an `N`-bit broadcast
 | Multi-bit, independent key per bit | Proved. The key is longer than the message | `BoundedStorageMulti` |
 | Leakage lemma (min-entropy after storage) | Proved | `KeyExpansion.card_small_fibres` |
 | BSM security from **any** strong extractor for flat sources | Proved | `KeyExpansion.bsm_of_extractor`, `bsm_of_extractor_params` |
-| A short-key locally computable extractor | **Open**: milestones M1–M4 below | — |
+| A short-key locally computable extractor | Explicit 200-bit key, 256-bit output, finite mathematical proof and exact parameter check. Lean security proof open. | [Construction](STRATIFIED_EXTRACTOR.md), `PSIC.StratifiedExtractor` |
 
 ## Why the existing Fourier method cannot reach it
 
