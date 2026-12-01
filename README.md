@@ -260,6 +260,25 @@ KEM over distinct families.
    `BoundedStorageStat.parseval`. Next is the bound `max |W_f| ≥ 2^{n/2}`
    with equality exactly for bent functions.
 
+## Testbed
+
+[`docs/TESTBED.md`](docs/TESTBED.md): a two-receiver, four-role testbed for the
+192-bit-key → 512-bit-pad profile. One command runs a live round over TCP
+with every role in its own process:
+
+```bash
+python3 scripts/psic_testbed.py run
+```
+
+It sends a fixed 64-byte record, recovers it at the second receiver, and
+reports exactly what each participant carried across the storage deadline.
+The bounded recorder is capped at 6,250 bytes, and a full-recording control
+must reconstruct the pad after a test-only key disclosure. Fault scenarios
+cover early, wrong-round and duplicate seeds, replay and restart, and loss and
+truncation. It is a lab harness without message authentication. The
+2^-128 bound comes from the Lean proof, not from the testbed, and the
+125,000-byte broadcast is small enough for anyone to archive outside the lab.
+
 ## Build
 
 ```bash

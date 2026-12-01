@@ -16,3 +16,7 @@ jobs:
         run: python3 scripts/test_stratified_extractor.py
       - name: Check finite quantum storage bounds
         run: python3 scripts/quantum_storage_bounds.py
+      - name: Test the two-receiver testbed
+        run: python3 scripts/test_psic_testbed.py
+      - name: Run four live testbed rounds
+        run: python3 scripts/psic_testbed.py run --rounds 4
