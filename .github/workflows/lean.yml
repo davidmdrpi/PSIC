@@ -16,3 +16,13 @@ jobs:
         run: python3 scripts/test_stratified_extractor.py
       - name: Check finite quantum storage bounds
         run: python3 scripts/quantum_storage_bounds.py
+      - name: Test the two-receiver testbed
+        run: python3 scripts/test_psic_testbed.py
+      - name: Run four live testbed rounds (UDP multicast and TCP)
+        run: |
+          python3 scripts/psic_testbed.py run --rounds 4
+          python3 scripts/psic_testbed.py run --rounds 4 --transport tcp
+      - name: Soak 300 rounds against the adversarial network
+        run: python3 scripts/psic_testbed.py soak --rounds 300 --fault-seed 1
+      - name: Run every role on its own network namespace
+        run: sudo scripts/netns_lab.sh 3
