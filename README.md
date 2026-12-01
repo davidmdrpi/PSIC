@@ -262,26 +262,34 @@ KEM over distinct families.
 
 ## Testbed
 
-[`docs/TESTBED.md`](docs/TESTBED.md): a two-receiver, four-role testbed for the
-192-bit-key → 512-bit-pad profile. One command runs a live round over TCP
-with every role in its own process:
+[`docs/TESTBED.md`](docs/TESTBED.md): a two-receiver testbed for the
+192-bit-key → 512-bit-pad profile, with every role in its own process:
 
 ```bash
-python3 scripts/psic_testbed.py run
+python3 scripts/psic_testbed.py run                  # live rounds with a full report
+python3 scripts/psic_testbed.py soak --rounds 10000  # adversarial network and restarts
+sudo scripts/netns_lab.sh 3                          # every role on its own network stack
 ```
 
-It sends a fixed 64-byte record, recovers it at the second receiver, and
-reports exactly what each participant carried across the storage deadline.
-The bounded recorder is capped at 6,250 bytes, and a full-recording control
-must reconstruct the pad after a test-only key disclosure. The disclosure
-follows the theorem being exercised: one-use trials (`stratified_bsm`) get an
-independent key per round, disclosed after that round's commitments. Key reuse
-(`stratified_reuse`) discloses its one key only after the final commitment.
-Recorders never receive the broadcast digest. Fault scenarios
-cover early, wrong-round and duplicate seeds, replay and restart, and loss and
-truncation. It is a lab harness without message authentication. The
-2^-128 bound comes from the Lean proof, not from the testbed, and the
-125,000-byte broadcast is small enough for anyone to archive outside the lab.
+* **Broadcast.** The broadcast goes out as UDP multicast, one way, in
+  HMAC-authenticated datagrams.
+* **Authentication.** The public seed is an authenticated beacon, and the
+  ciphertext is authenticated end to end from Alice to Bob, binding the
+  profile, round id, seed and ciphertext. The credentials are independent of
+  the sampling key.
+* **Storage accounting.** Each run reports exactly what each participant
+  carried across the storage deadline. The bounded recorder is capped at
+  6,250 bytes. A full-recording control must reconstruct the pad after a
+  test-only key disclosure, which follows the theorem being exercised (one
+  use or key reuse). Recorders never receive the broadcast digest.
+* **Soak.** The `soak` command puts the protocol behind an adversarial network
+  that drops, duplicates, tampers with, reorders and replays messages, and it
+  kills and restarts the receivers. It checks for zero corrupted or duplicate
+  accepted records.
+
+It is a lab harness. The 2^-128 bound comes from the Lean proof, not from the
+testbed, and the 125,000-byte broadcast is small enough for anyone to archive
+outside the lab.
 
 ## Build
 
