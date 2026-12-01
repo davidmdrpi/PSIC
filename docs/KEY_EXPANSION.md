@@ -17,6 +17,7 @@ secure against an adversary who stores `s < N` bits of an `N`-bit broadcast
 | Block sampler: prefix-tree count, heavy blocks (step 1), selection bound with AM–GM (step 2), light-atom bound (step 3) | Proved, general parameters | `BlockSampler.card_many_heavy`, `frac_bad_keys`, `card_two_light` |
 | Sample-then-hash is a strong extractor (composition with the LHL) | Proved, general parameters | `BlockSampler.ext_extracts` |
 | **Key expansion: 200 secret bits → 256-bit pad** (draft PR #2's construction) | **Proved** (one use, classical storage game). Worked proof: [`STRATIFIED_EXTRACTOR.md`](STRATIFIED_EXTRACTOR.md); reference code: `scripts/stratified_extractor.py` | `StratifiedKey.stratified_extracts`, `stratified_bsm` |
+| **Bounded key reuse:** the same key over `T` fresh broadcasts with late public seeds, adaptive storage, key disclosed at the end | **Proved**: advantage `≤ T · 2^{-128}` for the stratified key; general `2T(ε + |σ|τ/2^N)` from `ExtractsQ` | `KeyReuse.stratified_reuse`, `reuse_advantage_le` |
 
 ## Why the Fourier method alone does not reach it
 

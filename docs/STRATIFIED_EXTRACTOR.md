@@ -26,6 +26,7 @@ checks both budgets.
 | 3. Atoms of the good sample | `BlockSampler.card_light_le`, `card_two_light`, `card_good_atom` |
 | 4. Hashing the good mass | `LeftoverHash.lhl_l1`, `toeplitz_universal`; composed in `BlockSampler.ext_extracts` |
 | Storage theorem | `KeyExpansion.bsm_of_extractor_params`, applied in `StratifiedKey.stratified_bsm` |
+| Reuse over `T` fresh broadcasts (beyond this document) | `KeyReuse.stratified_reuse`: advantage `≤ T · 2^{-128}` |
 
 ## Construction
 

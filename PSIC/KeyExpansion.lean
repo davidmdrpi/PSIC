@@ -103,6 +103,37 @@ def Extracts (Ext : κ → Z → Str N → (Fin ℓ → Bool)) (τ : ℕ) (ε : 
   ∀ (A : Finset (Str N)), τ ≤ A.card → 0 < A.card →
     ∀ D : κ → Z → (Fin ℓ → Bool) → Bool, |realAvg Ext A D - idealAvg D| ≤ ε
 
+/-- Average of a `[0,1]`-valued test on extractor output over a flat source. -/
+def realAvgQ (Ext : κ → Z → Str N → (Fin ℓ → Bool)) (A : Finset (Str N))
+    (d : κ → Z → (Fin ℓ → Bool) → ℚ) : ℚ :=
+  (∑ R ∈ A, ∑ k : κ, ∑ z : Z, d k z (Ext k z R)) /
+    ((A.card : ℚ) * Fintype.card κ * Fintype.card Z)
+
+/-- Average of a `[0,1]`-valued test on a uniform pad. -/
+def idealAvgQ (d : κ → Z → (Fin ℓ → Bool) → ℚ) : ℚ :=
+  (∑ k : κ, ∑ z : Z, ∑ u : Fin ℓ → Bool, d k z u) /
+    ((Fintype.card κ : ℚ) * Fintype.card Z * 2 ^ ℓ)
+
+/-- Strong extraction against `[0,1]`-valued tests (convex combinations of
+distinguishers). Needed when a distinguisher averages over simulated future
+rounds, as in `PSIC.KeyReuse`. -/
+def ExtractsQ (Ext : κ → Z → Str N → (Fin ℓ → Bool)) (τ : ℕ) (ε : ℚ) : Prop :=
+  ∀ (A : Finset (Str N)), τ ≤ A.card → 0 < A.card →
+    ∀ d : κ → Z → (Fin ℓ → Bool) → ℚ, (∀ k z v, 0 ≤ d k z v ∧ d k z v ≤ 1) →
+      |realAvgQ Ext A d - idealAvgQ d| ≤ ε
+
+theorem ind_nonneg₀ (b : Bool) : 0 ≤ ind b := by cases b <;> simp [ind]
+theorem ind_le_one₀ (b : Bool) : ind b ≤ 1 := by cases b <;> simp [ind]
+
+/-- `[0,1]`-valued extraction implies extraction against Boolean
+distinguishers. -/
+theorem ExtractsQ.extracts {Ext : κ → Z → Str N → (Fin ℓ → Bool)} {τ : ℕ} {ε : ℚ}
+    (h : ExtractsQ Ext τ ε) : Extracts Ext τ ε := by
+  intro A hτ hA D
+  have := h A hτ hA (fun k z v => ind (D k z v)) (fun k z v =>
+    ⟨ind_nonneg₀ _, ind_le_one₀ _⟩)
+  exact this
+
 /-! ## The BSM game -/
 
 /-- Probability that `D` outputs `true` when message `msg` is encrypted with

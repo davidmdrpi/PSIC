@@ -641,10 +641,11 @@ theorem mass_add {Y Z V : Type*} [Fintype Y] [DecidableEq V] (hh : Z → Y → V
   split_ifs <;> ring
 
 set_option maxHeartbeats 2000000 in
-/-- **The block-sampler extractor is a strong extractor for flat sources.**
+/-- **The block-sampler extractor is a strong extractor for flat sources**,
+against `[0,1]`-valued tests (`ExtractsQ`).
 Error budget: `p₁` (many heavy blocks), `p₂` (fewer than two light blocks
 selected), and `t₀` (hashing the good mass, from the leftover hash lemma). -/
-theorem ext_extracts (ℓ : ℕ) [NeZero c] (h m : ℕ) (hr : 2 ≤ r) (hm : 1 ≤ m)
+theorem ext_extractsQ (ℓ : ℕ) [NeZero c] (h m : ℕ) (hr : 2 ≤ r) (hm : 1 ≤ m)
     (F G : ℕ) (hF : ∀ w, (univ.filter (fun x : Str N => blocks addr x = w)).card ≤ F)
     (hG : ∀ I : Finset (Fin (r * c)), I.card = m →
       (∏ β, if β ∈ I then 2 ^ h else Fintype.card (Str b)) ≤ G)
@@ -652,10 +653,10 @@ theorem ext_extracts (ℓ : ℕ) [NeZero c] (h m : ℕ) (hr : 2 ≤ r) (hm : 1 �
     (hp₁ : ((r * c).choose m * (G * F) : ℚ) ≤ p₁ * τ) (hp₁0 : 0 ≤ p₁)
     (ht₀ : 0 ≤ t₀) (ht₀sq : (2 : ℚ) ^ ℓ * (r * r) ≤ t₀ ^ 2 * (2 ^ h * 2 ^ h))
     (hε : p₁ + r * (((m - 1 : ℕ) : ℚ) / ((r - 1 : ℕ) * c)) ^ (r - 1) + t₀ ≤ ε) :
-    PSIC.KeyExpansion.Extracts (κ := Fin r → Fin c) (Z := Str (r * b + ℓ - 1))
+    PSIC.KeyExpansion.ExtractsQ (κ := Fin r → Fin c) (Z := Str (r * b + ℓ - 1))
       (ext addr ℓ) τ ε := by
   classical
-  intro A hτA hA D
+  intro A hτA hA d hd
   have hc : 0 < c := Nat.pos_of_ne_zero (NeZero.ne c)
   set n : ℚ := (A.card : ℚ) with hn
   have hnpos : 0 < n := by rw [hn]; exact_mod_cast hA
@@ -708,7 +709,7 @@ theorem ext_extracts (ℓ : ℕ) [NeZero c] (h m : ℕ) (hr : 2 ≤ r) (hm : 1 �
     have := card_good_atom addr A h m k y
     simp only [cq, hn]; exact_mod_cast this
   -- per key: real minus ideal
-  set dd : (Fin r → Fin c) → Str (r * b + ℓ - 1) → (Fin ℓ → Bool) → ℚ := fun k z v => ind (D k z v)
+  set dd : (Fin r → Fin c) → Str (r * b + ℓ - 1) → (Fin ℓ → Bool) → ℚ := fun k z v => d k z v
   have hreal_k : ∀ k z, ∑ x ∈ A, dd k z (ext addr ℓ k z x)
       = ∑ v, dd k z v * (mass hh (cq k) z v + mass hh (cr k) z v) := by
     intro k z
@@ -745,8 +746,8 @@ theorem ext_extracts (ℓ : ℕ) [NeZero c] (h m : ℕ) (hr : 2 ≤ r) (hm : 1 �
     refine le_trans ?_ habs
     refine (abs_sum_le_sum_abs _ _).trans (sum_le_sum (fun z _ => ?_))
     refine (abs_sum_le_sum_abs _ _).trans (sum_le_sum (fun v _ => ?_))
-    rw [abs_mul, abs_of_nonneg (ind_nonneg' _)]
-    exact mul_le_of_le_one_left (abs_nonneg _) (ind_le_one' _)
+    rw [abs_mul, abs_of_nonneg (hd _ _ _).1]
+    exact mul_le_of_le_one_left (abs_nonneg _) (hd _ _ _).2
   -- the bad-mass term
   have hmass0 : ∀ k z v, 0 ≤ mass hh (cr k) z v := fun k z v =>
     sum_nonneg (fun y _ => by split_ifs; exact hr0 k y; exact le_rfl)
@@ -762,16 +763,16 @@ theorem ext_extracts (ℓ : ℕ) [NeZero c] (h m : ℕ) (hr : 2 ≤ r) (hm : 1 �
       rw [hsplit]
       have hnG : 0 ≤ n - Gk k := by linarith [hGn k]
       have e0 : 0 ≤ ∑ v, dd k z v * mass hh (cr k) z v :=
-        sum_nonneg (fun v _ => mul_nonneg (ind_nonneg' _) (hmass0 k z v))
+        sum_nonneg (fun v _ => mul_nonneg (hd _ _ _).1 (hmass0 k z v))
       have e1 : ∑ v, dd k z v * mass hh (cr k) z v ≤ n - Gk k := by
         calc _ ≤ ∑ v, mass hh (cr k) z v :=
-              sum_le_sum (fun v _ => mul_le_of_le_one_left (hmass0 k z v) (ind_le_one' _))
+              sum_le_sum (fun v _ => mul_le_of_le_one_left (hmass0 k z v) (hd _ _ _).2)
           _ = n - Gk k := by rw [sum_mass, hsumr]
       have f0 : 0 ≤ ∑ v, dd k z v * ((n - Gk k) / L) :=
-        sum_nonneg (fun v _ => mul_nonneg (ind_nonneg' _) (by positivity))
+        sum_nonneg (fun v _ => mul_nonneg (hd _ _ _).1 (by positivity))
       have f1 : ∑ v, dd k z v * ((n - Gk k) / L) ≤ n - Gk k := by
         calc _ ≤ ∑ _v : Fin ℓ → Bool, (n - Gk k) / L :=
-              sum_le_sum (fun v _ => mul_le_of_le_one_left (by positivity) (ind_le_one' _))
+              sum_le_sum (fun v _ => mul_le_of_le_one_left (by positivity) (hd _ _ _).2)
           _ = n - Gk k := by
               rw [sum_const, card_univ, nsmul_eq_mul, hcardV]; field_simp
       exact abs_sub_le_of_nonneg_of_le e0 e1 f0 f1
@@ -858,11 +859,11 @@ theorem ext_extracts (ℓ : ℕ) [NeZero c] (h m : ℕ) (hr : 2 ≤ r) (hm : 1 �
     rw [← sum_sub_distrib, ← sum_add_distrib]
     refine sum_congr rfl (fun v _ => ?_)
     ring
-  have hreal : PSIC.KeyExpansion.realAvg (ext addr ℓ) A D
+  have hreal : PSIC.KeyExpansion.realAvgQ (ext addr ℓ) A d
       = (∑ x ∈ A, ∑ k : Fin r → Fin c, ∑ z : Str (r * b + ℓ - 1), dd k z (ext addr ℓ k z x)) / (n * cK * cZ) := rfl
-  have hideal : PSIC.KeyExpansion.idealAvg (Z := Str (r * b + ℓ - 1)) (κ := Fin r → Fin c) D
+  have hideal : PSIC.KeyExpansion.idealAvgQ (Z := Str (r * b + ℓ - 1)) (κ := Fin r → Fin c) d
       = (∑ k : Fin r → Fin c, ∑ z : Str (r * b + ℓ - 1), ∑ v, dd k z v) / (cK * cZ * L) := by
-    unfold PSIC.KeyExpansion.idealAvg; rw [hL]
+    unfold PSIC.KeyExpansion.idealAvgQ; rw [hL]
   rw [hreal, hideal]
   have hdiff : (∑ x ∈ A, ∑ k : Fin r → Fin c, ∑ z : Str (r * b + ℓ - 1), dd k z (ext addr ℓ k z x)) / (n * cK * cZ)
       - (∑ k : Fin r → Fin c, ∑ z : Str (r * b + ℓ - 1), ∑ v, dd k z v) / (cK * cZ * L)
@@ -883,6 +884,19 @@ theorem ext_extracts (ℓ : ℕ) [NeZero c] (h m : ℕ) (hr : 2 ≤ r) (hm : 1 �
         linarith
     _ = (p₁ + r * (((m - 1 : ℕ) : ℚ) / ((r - 1 : ℕ) * c)) ^ (r - 1) + t₀) * (n * cK * cZ) := by ring
     _ ≤ ε * (n * cK * cZ) := mul_le_mul_of_nonneg_right hε hden.le
+
+/-- Boolean form (`Extracts`). -/
+theorem ext_extracts (ℓ : ℕ) [NeZero c] (h m : ℕ) (hr : 2 ≤ r) (hm : 1 ≤ m)
+    (F G : ℕ) (hF : ∀ w, (univ.filter (fun x : Str N => blocks addr x = w)).card ≤ F)
+    (hG : ∀ I : Finset (Fin (r * c)), I.card = m →
+      (∏ β, if β ∈ I then 2 ^ h else Fintype.card (Str b)) ≤ G)
+    (τ : ℕ) (p₁ t₀ ε : ℚ)
+    (hp₁ : ((r * c).choose m * (G * F) : ℚ) ≤ p₁ * τ) (hp₁0 : 0 ≤ p₁)
+    (ht₀ : 0 ≤ t₀) (ht₀sq : (2 : ℚ) ^ ℓ * (r * r) ≤ t₀ ^ 2 * (2 ^ h * 2 ^ h))
+    (hε : p₁ + r * (((m - 1 : ℕ) : ℚ) / ((r - 1 : ℕ) * c)) ^ (r - 1) + t₀ ≤ ε) :
+    PSIC.KeyExpansion.Extracts (κ := Fin r → Fin c) (Z := Str (r * b + ℓ - 1))
+      (ext addr ℓ) τ ε :=
+  (ext_extractsQ addr ℓ h m hr hm F G hF hG τ p₁ t₀ ε hp₁ hp₁0 ht₀ ht₀sq hε).extracts
 
 end Compose
 
