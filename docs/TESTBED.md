@@ -1,154 +1,254 @@
 # Two-receiver testbed (192-bit key → 512-bit pad)
 
-**What this is.** This is an executable, falsifiable run of the protocol that `StratifiedKey512.stratified_bsm` (one use) and `StratifiedKey512.stratified_reuse` (one key over fresh broadcasts) are about. A broadcaster sends a fresh 125,000-byte broadcast. Alice and Bob each keep only the 48 blocks their shared 24-byte key selects. A bounded recorder keeps at most 6,250 bytes. Only after every participant's storage phase has closed does the harness draw the independent public seed. Alice then encrypts a fixed 64-byte record and Bob recovers it. The run reports exactly what each participant carried across the deadline.
+**What this is.** This is an executable, falsifiable run of the protocol that `StratifiedKey512.stratified_bsm` (one use) and `StratifiedKey512.stratified_reuse` (one key over fresh broadcasts) are about.
 
-**What this is not.** It proves nothing. The $2^{-128}$ bound is the Lean theorem. The testbed checks the byte algorithm across real read boundaries, the round discipline, failure behaviour, and the harness's own storage accounting. It also has **no message authentication** yet, which is the [next step](#next-separate-hosts-and-authenticated-messages).
+1. A broadcaster sends a fresh 125,000-byte broadcast over a one-way UDP multicast link.
+2. Alice and Bob each keep only the 48 blocks their shared 24-byte key selects. A bounded recorder keeps at most 6,250 bytes.
+3. Only after every participant's storage phase has closed does the harness draw the independent public seed and send it as an authenticated beacon.
+4. Alice encrypts a fixed 64-byte record, and Bob recovers it from an end-to-end authenticated ciphertext.
+
+The run reports exactly what each participant carried across the deadline. A soak mode puts the protocol behind an adversarial network that drops, duplicates, tampers with, reorders and replays messages, and kills and restarts the receivers.
+
+**What this is not.** It proves nothing. The $2^{-128}$ confidentiality bound is the Lean theorem. The testbed checks:
+
+* the byte algorithm across real read boundaries;
+* the round discipline;
+* integrity, replay and crash behaviour, which are protocol responsibilities outside the theorem;
+* the harness's own storage accounting.
 
 ```bash
-python3 scripts/psic_testbed.py run                         # one live round
-python3 scripts/psic_testbed.py run --rounds 32             # 32 independent one-use trials
+python3 scripts/psic_testbed.py run                          # one live round (multicast)
+python3 scripts/psic_testbed.py run --rounds 32 --transport tcp
 python3 scripts/psic_testbed.py run --rounds 32 --key-mode reuse
-python3 scripts/psic_testbed.py run --vectors --rounds 3    # published test vectors
-python3 scripts/psic_testbed.py run --scenario double-seed
-python3 scripts/test_psic_testbed.py                        # unit + end-to-end tests
+python3 scripts/psic_testbed.py run --vectors --rounds 3     # published test vectors
+python3 scripts/psic_testbed.py run --scenario double-seed   # see "Scenarios"
+python3 scripts/psic_testbed.py soak --rounds 10000          # the acceptance gate
+sudo scripts/netns_lab.sh 3                                  # every role on its own network stack
+python3 scripts/test_psic_testbed.py                         # unit + end-to-end tests
 ```
 
-The testbed uses the Python standard library only. It calls the reference implementation ([`scripts/stratified_extractor.py`](../scripts/stratified_extractor.py)) for block addresses and the Toeplitz pad, so there is one source of truth for the byte algorithm.
+The testbed uses the Python standard library only. It calls the reference implementation ([`scripts/stratified_extractor.py`](../scripts/stratified_extractor.py)) for block addresses and the Toeplitz pad, so there is one source of truth for the byte algorithm. The network and authentication code is in [`scripts/psic_net.py`](../scripts/psic_net.py).
 
 ## Roles and the round
 
-Every role is a separate OS process, and they talk over TCP.
+Every role is a separate OS process.
 
 | Role | Holds before the round | Does |
 |---|---|---|
-| broadcaster | nothing | Draws 125,000 bytes from `os` randomness and sends the same frame to every subscriber. It never reads from a subscriber connection and drops the payload after sending. |
-| alice, bob | the sampling key(s), a pad ledger | Read the whole frame forward-only in their own chunk sizes (default 1,000 and 4,096 bytes), keep the 48 selected blocks, and verify the frame checksum. |
-| recorder (bounded) | nothing | The adversary. It carries ≤ 6,250 bytes across each deadline, and at most one carry survives into the next round. The default strategy guesses a key and keeps that key's 48 blocks (6,217 bytes). |
-| recorder (control) | nothing | Keeps every frame. After the test-only key disclosure it must recover every record. |
-| coordinator | — | The harness: it opens the round, waits for every storage phase to close, has the recorders probe for a replay, *then* draws and releases the seed, relays the ciphertext, discloses keys to the recorders on the schedule below (test only), and checks the outcome. |
+| broadcaster | the `broadcast` credential | Draws 125,000 bytes from `os` randomness and multicasts them as 105 authenticated datagrams. It never receives from a receiver and drops the payload after sending. |
+| alice, bob | sampling key(s), credentials, a pad ledger | Verify and reorder the datagrams, keep the 48 selected blocks, and fail closed on any gap, bad tag or equivocation. |
+| recorder (bounded) | nothing | The adversary. It carries ≤ 6,250 bytes across each deadline, and at most one carry survives into the next round. The default strategy guesses a key and keeps that key's 48 blocks. |
+| recorder (control) | nothing | Keeps every broadcast. After the test-only key disclosure it must recover every record. |
+| coordinator | the beacon credentials | The harness, the seed beacon and the relay. In `soak` it is also the network adversary. |
 
 One round:
 
-1. The coordinator sends `PREPARE` to the broadcaster, which opens a fresh listening port for this round only, and then `OPEN {round, key index}` to every receiver.
-2. Each receiver's **gate** starts a storage-phase child process. The child connects, shuts down its write side (subscribers never send), reads the frame, and writes its carry to stdout. Then it exits.
-3. The gate counts the carry and enforces the cap. It replies `COMMIT {status, reason, carried_bytes, composition, storage_closed}`. If any control message arrives while the child is still running, the gate aborts the round.
-4. All commits are in and the broadcaster has reported `SENT` and closed the round's port, so storage is closed. The coordinator sends `PROBE`, and each recorder tries to fetch the round's broadcast again. That must fail.
-5. The coordinator draws the seed with `secrets.token_bytes(6208)` and sends `SEED {round, seed}`.
-6. Alice checks her ledger and appends the round, broadcast digest and seed digest (fsync) **before** computing and sending `CIPHERTEXT {round, seed digest, ciphertext}`.
-7. Bob checks that the ciphertext is bound to his round and his seed. He records it in his ledger, then releases the plaintext.
+1. The coordinator sends `PREPARE` to the broadcaster and `OPEN {round, key index}` to every receiver.
+2. Each receiver's **gate** starts a storage-phase child process. The child joins the multicast group, signals *joined* with one byte, receives and verifies the round's datagrams, and writes its carry to stdout. Then it exits. Once every child has joined, the coordinator tells the broadcaster `GO`.
+3. The gate counts the child's output and enforces the cap. It replies `COMMIT {status, reason, carried_bytes, composition, storage_closed, reception stats}`. If any control message arrives while the child is still running, the gate aborts the round.
+4. All commits are in and the broadcaster has reported `SENT`, so storage is closed. The coordinator sends `PROBE`, and each recorder listens for the round's broadcast again. Nothing may arrive.
+5. The coordinator draws the seed with `secrets.token_bytes(6208)` and sends `SEED {profile, round, seed, key_slot, key_epoch, key_mode}`, authenticated separately to Alice and to Bob. The recorders get the same seed unauthenticated.
+6. Alice verifies the seed's tag and checks her ledger. She appends the round, broadcast digest and seed digest (fsync) **before** computing and sending `CIPHERTEXT {profile, round, seed digest, ciphertext, key_slot, key_epoch, key_mode}`, which is authenticated under the Alice–Bob key.
+7. The coordinator relays the ciphertext to Bob and the recorders. Bob verifies the tag and the bindings, records the ciphertext in his ledger, and only then releases the plaintext. A ciphertext that arrives before Bob's seed is held until the seed arrives.
 8. Test only: keys are disclosed to the recorders on the schedule below, and each recorder tries to recover the record.
+
+The coordinator also uses lab-plane messages (`OPEN`, `SYNC`, `CLOSE`, `RESULT`) to orchestrate and observe. These exist only in the harness and are never subjected to faults. `SYNC` returns once a participant has processed everything sent before it, so the coordinator never has to guess what a dropped or rejected message caused.
+
+### Credentials and authentication
+
+`psic_testbed.py keygen` writes one credentials file per role (mode 0600). Each file holds only that role's keys, and every key is independent of the sampling keys:
+
+| Credential | Held by | Authenticates |
+|---|---|---|
+| `broadcast` | broadcaster, alice, bob | every broadcast datagram (or TCP frame) |
+| `beacon-alice` / `beacon-bob` | coordinator and that receiver | the public seed, binding the profile, round id, seed, key slot, epoch and key-use mode |
+| `alice-bob` | alice, bob | the ciphertext, end to end, binding the profile, round id, seed digest, ciphertext, key slot, epoch and key-use mode |
+
+Every role validates its credentials file before it starts (`require_creds`). The file must be for that role, contain exactly the links assigned to that role, and use a distinct 32-byte key for each link. An honest receiver with a gap refuses to run, and an honest storage child refuses to parse an unauthenticated broadcast. That path is for recorders only.
+
+The coordinator relays the ciphertext but does not hold `alice-bob`. It can drop or replay a ciphertext, but it cannot forge or alter one. Tags are HMAC-SHA256 with domain separation (`PSIC-testbed/2|<context>|…`) and constant-time comparison. Integrity is therefore computational.
+
+**Why the tags do not touch the confidentiality statement.**
+* Broadcast tags are computed from the broadcast and an independent key. They are sent *during* the storage phase, so a recorder that wants them must store them like any other broadcast byte. Storage stays a (randomized) function of the broadcast, and the Lean theorem holds for each fixed value of the independent key.
+* Seed and ciphertext tags are functions of public values (round id, seed, ciphertext) and independent keys. They reveal nothing about the broadcast beyond the ciphertext itself.
+
+**Bob cannot silently decrypt with the wrong pad.** His broadcast is authenticated, so it equals Alice's. His seed is authenticated and bound into Alice's ciphertext tag, so it equals hers. His key is the slot the beacon authenticated and Alice's tag names (plus the provisioning epoch, `--key-epoch`). Each receiver checks that slot against the one it actually committed under, and fails closed on any difference. So Alice and Bob have the same key, the same broadcast and the same seed, and therefore the same pad. The `OPEN` message that tells a receiver which slot to use is lab-plane and unauthenticated, but a wrong slot there can only cause an abort. The `slot-mismatch` scenario and the soak's slot faults cover both detection paths.
 
 ### Key schedules
 
-The key-disclosure schedule must match the theorem being exercised. If one key served every round and was disclosed after each round, the bounded recorder would know, from round two onward, exactly which 6,144 bytes to keep. That is well within its cap, and every later round would be outside both theorems. The run therefore uses one of two schedules:
+The key-disclosure schedule must match the theorem being exercised:
 
 | `--key-mode` | Keys | Disclosure to the recorders | Matches |
 |---|---|---|---|
-| `one-use` (default) | an independent 24-byte key per round (`OPEN` carries the key index) | right after that round's commitments | independent trials of `stratified_bsm` |
+| `one-use` (default; always in `soak`) | an independent 24-byte key per round | right after that round's commitments | independent trials of `stratified_bsm` |
 | `reuse` (forced for `--vectors` and the replay scenarios) | one key for every round | only after the final round's commitments | `stratified_reuse`, where the key is disclosed after the last storage |
 
 **Provisioned keys are validated.** A key file must hold whole 24-byte entries. For one-use runs, the standalone coordinator refuses, before any round opens, a file whose one-use slots repeat a value. Alice and Bob refuse at commit a one-use round whose slot value appears in another slot, or whose slot their ledger has already used. They do this even when the coordinator has no key file. Errors name slot indices, never key material.
 
-The coordinator logs every commit and disclosure with a sequence number. The check *no key reached the bounded recorder before its last storage commitment under that key* fails if any disclosure precedes a bounded commitment that uses the same key. A unit test confirms that it rejects the original one-key-per-run schedule.
+The coordinator logs every commit and disclosure. The check *no key reached the bounded recorder before its last storage commitment under that key* fails if any disclosure precedes a bounded commitment under the same key. A unit test shows it rejects a one-key-per-run schedule with per-round disclosure.
 
 ### What the recorders receive after commitment
 
-Recorders receive only the round id (public header data), the seed, the ciphertext and, in tests, the key. This matches the distinguisher's inputs in the theorems: the bounded state, the key, and the seed–ciphertext transcript. **No protocol message carries the broadcast digest.** Alice and Bob keep it in their local ledgers, and Bob binds the ciphertext to the round id and seed digest alone. Anything a recorder wants from the broadcast, digest included, has to come out of its own 6,250 bytes.
+Recorders receive only the round id (public header data), the seed, the ciphertext and its tag and, in tests, the key. This matches the distinguisher's inputs in the theorems: the bounded state, the key, and the seed–ciphertext transcript. **No protocol message carries the broadcast digest.** Alice and Bob keep it in their local ledgers, and Bob binds the ciphertext to the round id and seed digest alone. Anything a recorder wants from the broadcast, digest included, has to come out of its own 6,250 bytes.
 
-### Harness telemetry is assumed private
+### Harness telemetry and the observer boundary
 
-The harness also runs lab-plane control connections between the coordinator and every role, and the theorem comparison assumes **no recorder can observe them**. After storage closes they carry:
+The harness runs lab-plane control connections between the coordinator and every role. The boundary for the theorem comparison is:
 
-| Message | Carries | Why it must stay away from recorders |
+* **Trusted observers of test data:** the coordinator (it provisions the keys and chose the test record), the lab processes, and these control connections.
+* **Untrusted:** the recorders and everything on the broadcast link and the relay path.
+
+The comparison assumes no recorder can observe the control connections. After storage closes they carry:
+
+| Message | Carries | Note |
 |---|---|---|
-| broadcaster `SENT` | the broadcast digest | 32 bytes of side information about the broadcast, free of the storage cap |
+| broadcaster `SENT` | the broadcast digest | 32 bytes of side information about the broadcast, free of the storage cap if exposed |
 | Alice's and Bob's `RESULT` (`pad_inputs`) | the broadcast digest | as above |
-| Bob's `RESULT` | the recovered plaintext | it is the test oracle, and would hand over the record outright |
-| every `COMMIT` | status, carry size, reception counts, timing | key-independent, but there is no reason to expose it |
+| Bob's `RESULT` / `SYNCED` | `accepted` and `record_ok`: a local check against the expected test record | **no plaintext by default**; `--telemetry-plaintext` (lab diagnostics) adds it |
+| recorders' `RESULT` / `FINAL_PART` | `accepted` and `record_ok` for their recovery attempt | the same verdict, no plaintext by default |
+| every `COMMIT` | status, carry size, reception counts, timing | key-independent |
 
-Authentication alone would not help, because it leaves the contents readable. In the single-host runs these connections are loopback TCP sockets between processes the harness owns, and a recorder process never holds them. For a shared-link test, carry this telemetry on an isolated or confidential channel (a separate management network or a VPN), or turn it off. Otherwise the digest's disclosure has to be accounted for in the bound, and the plaintext oracle invalidates the run.
+Bob validates the record locally because it is a fixed, public test record. With a private record, the check would have to stay local in the same way: a plaintext must never be sent to the harness over a connection an observer could read. Authentication alone would not help, because it leaves the contents readable.
+
+In the single-host runs, the control connections are loopback TCP sockets between processes the harness owns, and a recorder process never holds them. In `netns_lab.sh` they are unicast TCP across the shared bridge. A learning bridge forwards them only to their endpoints, but a recorder that captures on a flooding or mirrored port would see the digests. That is acceptable for an emulation, but not for a test that relies on it. On a shared link, carry the control plane on an isolated or confidential channel (a separate management network or a VPN). Otherwise the digests' disclosure has to be accounted for in the bound.
 
 ### Wire formats
 
-* **Frame (125,061 bytes):** `"PSICBC01"` ‖ profile `0x02` ‖ round id (16) ‖ length (u32, big-endian) ‖ broadcast (125,000) ‖ SHA-256 of everything before it. The checksum detects truncation and corruption. It is **not** authentication.
-* **Carry:** tag (1) ‖ round id (16) ‖ SHA-256 of the broadcast (32) ‖ body. Every byte of it is counted, including metadata. The digest is computed during storage, so it is part of the carry like anything else.
-* **Control:** length-prefixed JSON.
+* **Datagram (≤ 1,267 bytes):** `"PSICDG02"` ‖ profile ‖ round id (16) ‖ index (u16) ‖ count (u16) ‖ offset (u32) ‖ length (u16) ‖ payload (≤ 1,200) ‖ HMAC-SHA256 tag (32). There are 105 datagrams per broadcast.
+* **TCP frame (125,093 bytes; `--transport tcp`):** `"PSICBC01"` ‖ profile ‖ round id ‖ length ‖ broadcast ‖ SHA-256 ‖ HMAC tag.
+* **Carry:** tag (1) ‖ round id (16) ‖ SHA-256 of the broadcast (32) ‖ body. Every byte is counted. For recorders, the join byte is counted too.
+* **Seed and ciphertext:** JSON messages, each carrying a `tag` over its bound fields (`SEED_FIELDS`, `CT_FIELDS` in `psic_net.py`), including the key slot, provisioning epoch and key-use mode. Receivers require all three to match their storage commitment before consuming the ledger. Update the beacon and both receivers together when changing this wire format.
 
 ## Storage accounting
 
-The carry is the child process's stdout, and the child has exited before the seed exists. So **the carry is the only broadcast-dependent state that crosses the deadline** from a receiver's storage phase. The gate measures it; nothing is self-reported. A typical round:
+The carry is the child process's stdout. The only other output is the one-byte join signal (plus reception statistics, for honest receivers only). The child has exited before the seed exists. So **the carry is the only broadcast-dependent state that crosses the deadline** from a receiver's storage phase. The gate measures it; nothing is self-reported.
 
 | Participant | Carried across the deadline | Composition |
 |---|---:|---|
 | broadcaster | 0 B | payload dropped after sending (live mode) |
 | coordinator | 32 B | broadcast digest (harness telemetry, never sent to a participant) |
 | alice, bob | 6,193 B | selected blocks 6,144 + broadcast digest 32 + round id 16 + tag 1 |
-| recorder (bounded) | 6,217 B ≤ 6,250 | blocks for a guessed key 6,144 + guessed key 24 + metadata 49 |
-| recorder (control) | 125,049 B | entire broadcast 125,000 + metadata 49 |
+| recorder (bounded) | 6,218 B ≤ 6,250 | blocks for a guessed key 6,144 + guessed key 24 + metadata 49 + join signal 1 |
+| recorder (control) | 125,050 B | entire broadcast 125,000 + metadata 49 + join signal 1 |
 
 Three mechanisms show that the accounting has teeth:
 
-* **Control.** After the test-only key disclosure, the full recorder reconstructs the pad and the record in every round, under both key schedules. The protocol therefore depends on the storage assumption, not on secrecy of the format.
-* **Replay probe.** After each deadline, every recorder tries to fetch the broadcast again, whether or not keys are disclosed. A pass requires an explicit "nothing fetchable" from the bounded recorder in every round. A missing probe result fails.
-* **Leak detection.** `--scenario leak-replay` makes the broadcaster keep serving the frame after the deadline. The probe reports it, the run exits non-zero, and with disclosure the bounded recorder also recovers the record. A harness bug of this kind cannot pass silently.
+* **Control.** After disclosure, the full recorder reconstructs the record in every round. The protocol therefore depends on the storage assumption.
+* **Replay probe.** After every deadline, every recorder listens for the broadcast again. The probe joins at an arbitrary point and may land mid-repetition, so it gets an unbounded reorder window. The 16-datagram limit exists to protect honest receivers' memory, not the adversary's. A pass needs an explicit "nothing fetchable" every round.
+* **Leak detection.** `--scenario leak-replay` makes the broadcaster keep re-multicasting the broadcast after the deadline. The probe reports `HARNESS LEAK`, and the run exits non-zero, with or without key disclosure.
 
-Without key disclosure (`--no-disclose`), recovery is **untested**. Both recovery checks are then reported as `SKIP`, not as passes. A clean run also requires both recorders to have committed in every round, so a recorder that failed cannot count as a negative result.
+Without disclosure (`--no-disclose`), recovery is reported as `SKIP (untested)`. Nothing is sandboxed: a malicious storage child could write to disk, and Python cannot zeroize memory. The single-channel argument assumes the child is the code under test, as it is in the lab.
 
-Note that Alice's and Bob's own carries (6,193 bytes) also fit under the 6,250-byte cap. Retaining one key's sample is cheap. The bound protects against an adversary who does not know which sample to keep.
+## Scenarios (`run --scenario`)
 
-**Limits of the enforcement.** The single-channel argument assumes the storage-phase child is the code under test, which it is in the lab. Nothing is sandboxed: a malicious child could write to disk, and Python cannot zeroize freed memory. OS-level confinement (namespaces, seccomp, a read-only filesystem) would be needed to enforce the cap against arbitrary code.
-
-## Acceptance tests
-
-| Acceptance test | How it is exercised | Result |
+| Scenario | Fault | Result (multicast and TCP) |
 |---|---|---|
-| Byte agreement | Three published vectors (`scripts/testbed_vectors.json`). The streaming reader is checked against the reference at chunk sizes 1, 7, 127, 128, 129, 1,000, 1,460, 4,096 and 65,536 bytes, the whole frame, and randomly jittered reads. End to end: live rounds and vector rounds with different Alice, Bob and broadcaster chunk sizes. | Pass. 32/32 live rounds recover the record under each key schedule. |
-| Seed timing | `early-seed`: the seed arrives while storage is open. `wrong-round-seed`. `double-seed`. | Fail closed. Early and wrong-round seeds: no ciphertext, no plaintext. Double seed: Bob discards the round, and Alice emits at most one ciphertext and raises an alarm. |
-| Replay and restart | `replay`: same round id, broadcast and seed. `replay-frame`: a recycled broadcast under a fresh round id and seed. `restart-alice`: Alice's process is killed right after emitting a ciphertext, restarted with the same ledger, and the round is replayed. | Refused by the ledger ("round already consumed" or "broadcast already used"). No second ciphertext, no second acceptance. |
-| Loss and truncation | `truncate`: the frame is cut mid-payload for everyone. `bob-loss`: Bob loses the last byte. Unit tests cut and corrupt the frame at many positions, including inside and outside selected blocks. | No accepted plaintext. Every receiver's feedback is identical (`aborted`, `incomplete frame`, 0 bytes) for every key and strategy. |
-| Storage accounting | Every round: bounded carry ≤ 6,250 B, the replay probe, recovery after disclosure, and the key-schedule check. `overflow`: a recorder that writes one byte over the cap is discarded by the gate. `leak-replay`: see above. | Pass. The deliberate leak is caught, with or without disclosure. |
+| `clean` | none | every round delivers the record; the control recovers it after disclosure |
+| `early-seed` | the seed arrives while storage is open | every gate aborts; no ciphertext, no plaintext |
+| `wrong-round-seed` | an authentic seed for another round | ignored; no ciphertext, no plaintext |
+| `double-seed` | the authentic seed delivered twice | Bob discards the round; Alice emits at most one ciphertext and raises an alarm |
+| `truncate` | the broadcast stops halfway | no ciphertext, no plaintext; identical feedback from every receiver |
+| `bob-loss` | Bob's path loses the last datagram | Alice encrypts; Bob accepts nothing |
+| `replay`, `replay-frame` | a replayed round or broadcast | refused by the ledger |
+| `restart-alice` | Alice is killed after emitting, restarted, and the round is replayed | refused by the ledger |
+| `overflow` | a recorder writes one byte over the cap | the gate discards the carry |
+| `leak-replay` | the broadcaster keeps serving the broadcast | **caught**: the run fails, as it must |
+| `slot-mismatch` | a receiver's `OPEN` names another key slot; the beacon seals the true slot, or follows the wrong one; Bob or Alice is the victim | Bob accepts nothing. The seed check catches the first case and the ciphertext check the others |
 
-**Feedback reveals no positions.** A receiver's status depends only on the whole frame (length, header, checksum). Every receiver reads every byte, and an honest receiver's carry size is constant. `COMMIT` therefore carries nothing key-dependent, and no digest of the sample is ever sent or stored. Read timing and TCP flow control are not analysed; that belongs with the measurements in the next step.
+**Feedback reveals no positions.** A receiver's status depends only on which datagrams arrived intact. Every receiver reads every datagram, and an honest receiver's carry size is constant. No digest of the sample is ever sent or stored.
 
-**Ledger.**
-* It is append-only and fsync'd, and it stores only public digests (round id, broadcast SHA-256, seed SHA-256).
-* There is a **single writer**. The owner holds an exclusive `flock` on `<ledger>.lock` for its whole lifetime, so a second process opening the same ledger is refused, and two processes can never both pass the duplicate check on stale state. The kernel releases the lock when the owner exits, so a restart works; a test covers both directions.
-* Alice writes before she emits, so a crash between the two loses the round rather than reusing the pad. This ordering is by construction; the end-to-end restart test kills her *after* emission.
-* A recycled seed is refused even under a fresh broadcast, because the proof assumes independent seeds.
+**Ledger.** It is append-only and fsync'd, and it stores only public digests and one-use key slots. It has a single owner: an exclusive `flock` is held for the process lifetime. Alice writes before she emits and Bob writes before he releases a plaintext, so a crash loses at most the round in flight and never reuses a pad or accepts a record twice.
 
-## Not covered yet
+**Event journals.** Alice and Bob also append every emission and acceptance to a separate fsync'd journal (`<ledger>.events`), which survives kills and restarts. The gate counts events from these journals, not from reports. It fails if any round has two emissions or two acceptances, by any incarnation of a receiver, or if the journals disagree with the harness's counts. The coordinator also counts every ciphertext Alice sends per round, not just the first. A remote coordinator cannot read the journals, so there the check reports `SKIP`.
 
-* **Integrity and authentication.** The pad is a one-time pad, so it is malleable: anyone on the path can flip ciphertext bits and Bob will accept the altered record. The harness check "every accepted plaintext is the exact record" holds only because nothing in the lab tampers. Bindings to round and seed are checked, but they are unauthenticated. Broadcaster equivocation (different frames under one round id) is also not detected before decryption.
-* **Separate hosts.** The `coordinator`, `broadcaster` and `participant` subcommands take addresses and run on separate hosts, but they have been exercised only on loopback so far (`test_separately_started_roles`). There is no multicast yet.
-* **Adaptive reuse adversary.** In `reuse` mode, the bounded recorder carries at most one round's carry forward, but its strategy does not adapt to earlier seeds and ciphertexts as `stratified_reuse` allows. The theorem covers that adversary; the testbed's recorder is one fixed strategy.
-* **The key is used only for sampling.** In particular, it is not used for authentication. That is deliberate: credentials for the authenticated channel should be separate.
+## The soak gate (`soak`)
 
-## Next: separate hosts and authenticated messages
+Each round independently gets either no fault or one or two network faults, at `--fault-rate` (default 0.5). A kill happens at `--kill-rate` (default 0.05). The faults are:
 
-1. Move the broadcast to a one-way multicast link, and run the roles on separate hosts.
-2. Carry `SEED` and `CIPHERTEXT` over an established authenticated channel with its own credentials. Bind the profile, round id, seed and ciphertext into the authenticated message. If the broadcast digest is added to the binding, account for it as side information in the bound, or keep it local as now.
-3. Acceptance gate: **10,000 rounds** with zero silently corrupted or duplicate accepted records, under deliberate loss, reordering, tampering and receiver restarts. Report the abort rate, seed-release timing, receiver memory and valid-message latency.
+| Path | Faults |
+|---|---|
+| broadcast datagrams, per receiver | loss (1%), tampering (1%), duplication (5%), reordering (5%) |
+| seed to Alice or Bob | drop, tamper, duplicate, replay of the previous round's authentic seed, delay past the ciphertext (Bob) |
+| ciphertext to Bob | drop, tamper, duplicate, replay of the previous round's authentic ciphertext, forgery with a random tag |
+| key slot (`OPEN`) | one receiver is told a spare slot; the beacon seals either the round's slot or the wrong one |
+| receivers | kill Alice after commitment or after emitting; kill Bob after commitment or after processing the ciphertext; restart with the same ledger |
+
+The gate checks:
+
+* zero silently corrupted records;
+* zero duplicate accepted records (no round or pad accepted twice), across restarts;
+* no round, broadcast or seed used for two ciphertexts;
+* from the receivers' own journals, no round with two emissions or two acceptances, with the journals agreeing with the reports;
+* the full-recording control reconstructs the record in every round where Alice emitted under the disclosed key. A missing commitment or recovery result counts as a failure. Disabling the control or key disclosure marks this check as skipped;
+* **liveness**: every round with only benign faults (datagram duplication or reordering, seed replay or delay, ciphertext duplication or replay) delivers the record;
+* all the recorder and key-schedule checks above.
+
+It reports the abort rate with causes, seed-release timing, receiver memory and valid-message latency.
+
+### Result: 10,000 rounds
+
+`soak --rounds 10000 --fault-seed 2026` ran over multicast with all four participants, at commit 040b167, and took 42 minutes on one host. It includes the key-slot faults, journal-based event counting and the full-recording control check used at that commit. The current check also counts a missing control commitment as a failed recovery whenever Alice emitted under the disclosed slot. Every check passes:
+
+| Check | Result |
+|---|---|
+| Silently corrupted records | **0** (6,967 accepted, all exact) |
+| Duplicate accepted records | **0** (6,967 acceptances, 6,967 distinct rounds, across 470 kills and restarts) |
+| Emissions and acceptances per round, from the receivers' journals | at most one each. 8,866 emissions and 6,967 acceptances journaled, equal to the 8,866 ciphertexts relayed and 6,967 acceptances reported |
+| Pad inputs used for two ciphertexts | none |
+| Benign-fault rounds delivered (liveness) | 6,162 / 6,162 |
+| Full-recording control | reconstructed the record in 8,865 / 8,865 eligible rounds (Alice emitted under the round's key, and the control committed) |
+| Bounded recorder | largest carry 6,218 B ≤ 6,250 B. The replay probe found nothing in 10,000/10,000 rounds, and no record was recovered after per-round disclosure |
+| Key schedule | 10,000 independent keys, each disclosed after its own round's commitments |
+
+| Measurement | Value |
+|---|---|
+| Abort rate | 30.3% (3,033 rounds), at a 50% fault rate and a 5% kill rate |
+| Abort causes | ciphertext tampered or dropped 620; seed dropped or tampered 611; incomplete broadcast 516; Alice's ledger refusing an already-used one-use slot 375; Bob rejecting a seed or ciphertext for another key slot 300; duplicate seed 157; kill after commitment 235; the rest are combinations of these |
+| Valid-message latency, Bob, seed arrival → accepted record | p50 6.0 ms, p95 8.8 ms, max 54 ms. This includes two fsync'd ledger writes and two journal writes. |
+| Seed release after the coordinator held every storage report | p50 0.12 ms, p95 0.21 ms, max 113 ms (a single scheduling outlier) |
+| Seed release after the last storage child was reaped (wall clock, same host) | p50 0.49 ms, p95 0.83 ms |
+| Honest receiver protocol state | carry 6,193 B; reorder buffer peak 20,400 B |
+| Receiver memory | Recorder gates stay at about 28 MB, and honest storage children peak at about 27 MB. Alice's and Bob's gates grow from about 29 to 36 MB over 10,000 rounds, which is the ledger's in-memory digest index. |
+
+**Slot faults in the soak.** All key-slot faults use one spare slot. The first time Alice is told the spare and the beacon follows her, she encrypts under it, and Bob rejects the ciphertext's slot. Her ledger then records the spare as used. Every later Alice-side slot fault is refused by her ledger at commit ("one-use key already used"): a third layer, correct but earlier than the slot checks. Bob-side faults never consume a slot, so they exercise his seed check (146 rounds) and his ciphertext check (154) throughout. The `slot-mismatch` scenario exercises all three paths deterministically.
+
+Earlier runs of the same soak, before the slot binding and the journals, gave the same integrity results with 7,442 deliveries. Their first memory figures were wrong: `ru_maxrss` survives `exec`, so restarted receivers inherited the coordinator's size. Memory is now read per address space from `/proc` (`VmHWM`, `VmRSS`).
+
+## Separate hosts
+
+`scripts/netns_lab.sh` (root and iproute2 required) puts each role on its own "host": a Linux network namespace with its own network stack and address (10.77.0.1–6), all joined by a bridge. The broadcast is multicast across the bridge (239.255.80.73:47300). Each host gets only its own credentials file; the keys are disclosed to the recorders only by the coordinator, for the test. The script runs the separately started `coordinator`, `broadcaster` and `participant` commands, the same ones used on real machines. `NamespaceLab` in the tests runs it whenever it has root.
+
+This is one kernel, not separate machines. It exercises addressing, multicast routing across a switch, and the cross-host entry points, but not real link loss, clock skew or a routed network. To run on real hosts on one LAN:
+
+```bash
+python3 scripts/psic_testbed.py keygen --out creds --keys 100   # then copy each file to its host only
+```
+
+```bash
+python3 scripts/psic_testbed.py coordinator --listen 0.0.0.0:7400 --rounds 100 --creds creds-coordinator.json --disclose-key-file sampling.keys
+```
+
+```bash
+python3 scripts/psic_testbed.py broadcaster --coordinator COORD:7400 --iface BCAST_IP --creds creds-broadcaster.json
+```
+
+```bash
+python3 scripts/psic_testbed.py participant --role bob --coordinator COORD:7400 --iface BOB_IP --creds creds-bob.json --key-file sampling.keys --ledger bob.ledger
+```
+
+Run Alice the same way as Bob. Run the recorders with `--role recorder --name recorder-bounded` (and `--name recorder-control --strategy full`). `--disclose-key-file` is test-only. Put the coordinator's control connections on a management network the recorder hosts cannot observe (see the observer boundary above). Receivers report only verdicts by default, but `SENT` and `pad_inputs` still carry broadcast digests. The multicast TTL is 1, so all hosts must share a LAN segment, and the multicast port must be open in their firewalls.
+
+## Not covered
+
+* **Real machines and links.** Real-hardware runs have not been done. The datagram faults are injected on each receiver's path in software.
+* **A lying broadcaster.** The broadcaster is trusted as the randomness source. Within one receiver, two different authentic datagrams for the same slot are detected, and the round aborts. But Alice and Bob verify the same broadcast credential. A broadcaster that multicast *different* authentic broadcasts to them under one round id would give them different pads, and Bob would accept a wrong record. Detecting that would require binding the broadcast digest into Alice's tag, which is side information the confidentiality bound would then have to account for.
+* **Adaptive reuse adversary.** In `reuse` mode, the bounded recorder carries at most one carry forward, but it uses one fixed strategy.
+* **Confidential control plane.** Nothing on the control plane needs secrecy, and nothing is encrypted there.
 
 ## Deployment gate: who actually has bounded storage?
 
 The whole broadcast is 125,000 bytes, and any ordinary participant can archive it. A lab recorder capped at 6,250 bytes tests the protocol, but running this software on an open network imposes that cap on no one else. Before any security pilot:
 
 * Choose a setting with a defensible storage limit on the adversary, and justify the limit.
-* Identify every later source of a replay: broadcaster logs, packet captures on any hop (the frame crosses the network in the clear), backups, and any retained generator seed that can regenerate a frame. Test-vector mode (`--vectors`) is a replay source by construction.
+* Identify every later source of a replay. Candidates include broadcaster logs, packet captures on any hop (the multicast crosses the network in the clear, and switch mirroring ports copy it), backups, and any retained generator seed that can regenerate a broadcast. Test-vector mode (`--vectors`) is a replay source by construction.
 * If the setting needs a much larger broadcast, instantiate that parameter set in Lean and benchmark the receiver and entropy-source rates. A faster transmitter does not change the size of the proved instance.
-
-## Baseline
-
-On one host, all roles over loopback TCP, 32 one-use rounds with an independent key each:
-
-* Bob recovered the record in 32/32 rounds, with a median of 3.9 ms (maximum 6.2 ms) from seed to accepted record.
-* The bounded recorder held on average 3.3 of the 48 selected blocks (maximum 8), against an expectation of 48/16 = 3 for a guessed key.
-* The replay probe found nothing in 32/32 rounds.
-* The full-recording control recovered the record in 32/32 rounds after disclosure. The 32-round `reuse` run gives the same results.
-
-Seed timing, with what each number measures:
-
-* **0.10 ms (median; max 0.15 ms):** from the moment the coordinator held every `COMMIT` and `SENT` until it drew the seed. This includes sending `PROBE`. It is a coordinator-side interval.
-* **0.36 ms (median; max 0.92 ms):** from the last gate reaping its storage child until the seed was drawn. These are wall-clock timestamps compared across processes, so they are meaningful only when all gates share the coordinator's clock, as on this single host.
-
-Message ordering, not these intervals, is what establishes that the seed is drawn only after storage closes.
