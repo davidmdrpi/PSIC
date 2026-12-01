@@ -275,7 +275,7 @@ sudo scripts/netns_lab.sh 3                          # every role on its own net
   HMAC-authenticated datagrams.
 * **Authentication.** The public seed is an authenticated beacon, and the
   ciphertext is authenticated end to end from Alice to Bob, binding the
-  profile, round id, sampling-key index and mode, seed digest and ciphertext. The credentials are independent of
+  profile, round id, seed digest, ciphertext, sampling-key slot, epoch and use mode. The credentials are independent of
   the sampling key.
 * **Storage accounting.** Each run reports exactly what each participant
   carried across the storage deadline. The bounded recorder is capped at

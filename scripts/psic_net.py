@@ -66,20 +66,42 @@ def keygen(directory: str | Path) -> dict[str, Path]:
     return paths
 
 
-def load_creds(path: str | Path, role: str) -> dict[str, bytes]:
-    """Check the credential file against the role before starting a session."""
+def require_creds(path: str | Path | None, role: str) -> dict[str, bytes]:
+    """Load `role`'s credentials and insist on every link that role holds, at 32 bytes.
+
+    Honest roles must never fall back to unauthenticated parsing because a
+    credential is missing; that path is reserved for recorders.
+    """
+    if path is None:
+        raise ValueError(f"{role}: a credentials file is required")
     data = json.loads(Path(path).read_text())
-    expected = {link for link, roles in LINKS.items() if role in roles}
-    if (role not in CRED_ROLES or not isinstance(data, dict) or data.get("role") != role
-            or not isinstance(data.get("keys"), dict) or set(data["keys"]) != expected):
-        raise ValueError(f"invalid credential set for {role}")
+    if not isinstance(data, dict) or not isinstance(data.get("keys"), dict):
+        raise ValueError(f"{role}: invalid credentials file")
+    if role not in CRED_ROLES or data.get("role") != role:
+        raise ValueError(f"{path} holds credentials for {data.get('role')!r}, not {role!r}")
     try:
-        keys = {link: bytes.fromhex(value) for link, value in data["keys"].items()}
-    except (TypeError, ValueError):
-        raise ValueError(f"invalid credential encoding for {role}") from None
-    if any(len(key) != 32 for key in keys.values()) or len(set(keys.values())) != len(keys):
-        raise ValueError(f"{role} requires distinct 32-byte credentials")
+        keys = {link: bytes.fromhex(k) for link, k in data["keys"].items()}
+    except (ValueError, TypeError):
+        raise ValueError(f"{role}: invalid credential encoding") from None
+    needed = {link for link, holders in LINKS.items() if role in holders}
+    missing = sorted(needed - set(keys))
+    if missing:
+        raise ValueError(f"{role}: credentials file lacks {missing}")
+    short = sorted(link for link in needed if len(keys[link]) != 32)
+    if short:
+        raise ValueError(f"{role}: credentials {short} are not 32-byte keys")
+    if keys.keys() != needed:
+        raise ValueError(f"{role}: credentials file contains unexpected links")
+    if len(set(keys.values())) != len(keys):
+        raise ValueError(f"{role}: links require distinct credentials")
     return keys
+
+
+def load_creds(path: str | Path | None) -> dict[str, bytes]:
+    if path is None:
+        return {}
+    data = json.loads(Path(path).read_text())
+    return {link: bytes.fromhex(k) for link, k in data["keys"].items()}
 
 
 # --------------------------------------------------------------------------
@@ -102,13 +124,16 @@ def verify(key: bytes | None, context: str, fields: dict, claimed: str | None) -
     return hmac.compare_digest(tag(key, context, fields), claimed)
 
 
-SEED_FIELDS = ("profile", "round", "key_index", "key_mode", "seed")
-CT_FIELDS = (*SEED_FIELDS, "ciphertext")  # "seed" is the seed's SHA-256
+# The sampling-key slot (and provisioning epoch) the round uses is bound into
+# both tags, so a receiver that committed under another slot fails closed.
+SEED_FIELDS = ("profile", "round", "seed", "key_slot", "key_epoch", "key_mode")
+CT_FIELDS = ("profile", "round", "seed", "ciphertext", "key_slot", "key_epoch", "key_mode")  # "seed": its SHA-256
 
 
-def matches_schedule(msg: dict, index: int, mode: str) -> bool:
-    """Compare the signed key selection with the receiver's local commitment."""
-    return type(msg.get("key_index")) is int and msg["key_index"] == index and msg.get("key_mode") == mode
+def matches_schedule(msg: dict, slot: int, epoch: str, mode: str) -> bool:
+    """Check the authenticated schedule against the local storage commitment."""
+    return (type(msg.get("key_slot")) is int and msg["key_slot"] == slot
+            and msg.get("key_epoch") == epoch and msg.get("key_mode") == mode)
 
 
 def seal(msg: dict, key: bytes, context: str, fields: tuple[str, ...]) -> dict:
