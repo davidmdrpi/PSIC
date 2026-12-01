@@ -19,9 +19,12 @@ Roles
   metadata included. A second, unbounded recorder keeps the whole frame. It is
   the **control**: after a test-only key disclosure it must reconstruct the
   pad, which shows the storage bound is what protects the record.
-* **coordinator**: the harness. It closes the storage phase, *then* draws
-  the independent public seed and releases it, relays Alice's ciphertext, and
-  (test only) discloses the key to the recorders.
+* **coordinator**: the harness. It closes the storage phase, has the
+  recorders probe for a replay of the broadcast, *then* draws the independent
+  public seed and releases it, and relays Alice's ciphertext. In tests it
+  discloses keys to the recorders: per round for independent one-use trials
+  (``--key-mode one-use``), or once, after the final commitment, for key
+  reuse (``--key-mode reuse``). Recorders never receive the broadcast digest.
 
 Storage accounting is structural. Each receiver runs its storage phase in a
 child process. The only output of that process is its stdout, the
@@ -29,15 +32,16 @@ child process. The only output of that process is its stdout, the
 process (the *gate*) counts the carry bytes, enforces the recorder's cap, and
 is the only code that ever sees the seed.
 
-The security statement is the Lean theorem `StratifiedKey512.stratified_bsm`,
-a one-use advantage of at most 2^-128 against 50,000 bits of classical
-storage. This program tests the byte algorithm, the round discipline and the
+The security statements are the Lean theorems `StratifiedKey512.stratified_bsm`
+(one use, advantage at most 2^-128 against 50,000 bits of classical storage)
+and `StratifiedKey512.stratified_reuse` (T rounds, T * 2^-128). This program tests the byte algorithm, the round discipline and the
 failure behaviour; it proves nothing. See docs/TESTBED.md.
 """
 
 from __future__ import annotations
 
 import argparse
+import fcntl
 import hashlib
 import hmac
 import json
@@ -332,6 +336,10 @@ def sample_from_carry(carry: Carry, key: bytes) -> tuple[int, bytes | None]:
 # --------------------------------------------------------------------------
 
 
+class LedgerBusy(RuntimeError):
+    pass
+
+
 class Ledger:
     """Append-only, fsync'd. A round, broadcast or seed is never used twice.
 
@@ -339,10 +347,20 @@ class Ledger:
     loses the round (fail closed) instead of allowing a second use of the pad.
     Bob appends before releasing a plaintext, so a replayed ciphertext is
     never accepted twice. Only public digests are stored, never the sample.
+
+    One process owns a ledger: an exclusive lock on `<ledger>.lock` is held for
+    the owner's lifetime (the kernel releases it when the process exits), so
+    two processes can never both pass `conflict()` on stale state and emit.
     """
 
     def __init__(self, path: str | Path):
         self.path = Path(path)
+        self._lock = open(f"{self.path}.lock", "a+")
+        try:
+            fcntl.flock(self._lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            self._lock.close()
+            raise LedgerBusy(f"{self.path} is owned by another process") from None
         self.rounds: set[str] = set()
         self.payloads: set[str] = set()
         self.seeds: set[str] = set()
@@ -353,6 +371,12 @@ class Ledger:
                     self.rounds.add(entry["round"])
                     self.payloads.add(entry["broadcast"])
                     self.seeds.add(entry["seed"])
+
+    def close(self) -> None:
+        if self._lock is not None:
+            fcntl.flock(self._lock.fileno(), fcntl.LOCK_UN)
+            self._lock.close()
+            self._lock = None
 
     def conflict(self, round_id=None, payload_digest=None, seed_digest=None) -> str | None:
         if round_id is not None and round_id.hex() in self.rounds:
@@ -466,8 +490,10 @@ def storage_main(args) -> int:
 
 
 def gate(ctrl: Conn, addr: str, strategy: str, chunk: int, key: bytes | None,
-         cap: int | None, drop_after: int | None) -> tuple[str, bytes, dict | None]:
-    """Run the storage phase in a child; return (status, carry, early message).
+         cap: int | None, drop_after: int | None) -> tuple[str, bytes, dict | None, float]:
+    """Run the storage phase in a child.
+
+    Returns (status, carry, early message, wall-clock time the child was reaped).
 
     Any control message that arrives while the child runs ends the round: the
     seed (or anything else) must not reach a participant whose storage phase is
@@ -490,17 +516,17 @@ def gate(ctrl: Conn, addr: str, strategy: str, chunk: int, key: bytes | None,
                 early = ctrl.recv()
                 child.kill()
                 child.wait()
-                return "aborted", b"", early
+                return "aborted", b"", early, time.time()
             r, _, _ = select.select([fd, ctrl.sock], [], [], max(0.0, deadline - time.monotonic()))
             if not r:
                 child.kill()
                 child.wait()
-                return "timeout", b"", None
+                return "timeout", b"", None, time.time()
             if ctrl.sock in r:
                 early = ctrl.recv()
                 child.kill()
                 child.wait()
-                return "aborted", b"", early
+                return "aborted", b"", early, time.time()
             data = os.read(fd, 1 << 16)
             if not data:
                 break
@@ -512,10 +538,11 @@ def gate(ctrl: Conn, addr: str, strategy: str, chunk: int, key: bytes | None,
     finally:
         child.stdout.close()
     rc = child.wait()
+    closed = time.time()
     if over:
-        return "over-budget", b"", None
+        return "over-budget", b"", None, closed
     status = {0: "complete", 3: "incomplete", 4: "corrupt"}.get(rc, "failed")
-    return status, (bytes(out) if status == "complete" else b""), None
+    return status, (bytes(out) if status == "complete" else b""), None, closed
 
 
 # --------------------------------------------------------------------------
@@ -552,16 +579,39 @@ def try_replay(addr: str, round_id: bytes) -> bytes | None:
     return carry.data if carry.round_id == round_id else None
 
 
-def participant_round(ctrl: Conn, opened: dict, args, key: bytes | None, ledger: Ledger | None) -> dict:
+def recorder_recover(entry: dict, key: bytes) -> dict:
+    """A recorder's best attempt once the key is disclosed (test only)."""
+    carry, replay = entry["carry"], entry["replay"]
+    held, sample = sample_from_carry(carry, key) if carry else (0, None)
+    via_replay = False
+    if sample is None and replay is not None:
+        sample = b"".join(replay[o : o + n] for o, n in block_offsets(key))
+        via_replay = True
+    plaintext = None
+    if sample is not None and entry["seed"] is not None and entry["ciphertext"] is not None:
+        plaintext = xor(entry["ciphertext"], derive_pad(sample, entry["seed"])).hex()
+    return {"held_blocks": held, "via_replay": via_replay, "plaintext": plaintext}
+
+
+def participant_round(ctrl: Conn, opened: dict, args, keys: list[bytes] | None,
+                      ledger: Ledger | None, memory: dict) -> dict:
     rid = bytes.fromhex(opened["round"])
     role, name = args.role, args.name
     honest = role in ("alice", "bob")
     res = {"type": "RESULT", "round": opened["round"], "name": name, "role": role,
            "status": None, "reason": None, "carried_bytes": 0, "composition": {},
            "alarms": [], "plaintext": None, "ciphertext": None, "pad_inputs": None}
+    key = None
+    if honest:
+        index = opened.get("key_index", 0)
+        if index >= len(keys):
+            raise SystemExit(f"{name}: the key file has no key #{index}")
+        key = keys[index]
+    else:
+        res.update({"replay_probe": None, "recovery": "untested"})
     strategy = "honest" if honest else args.strategy
-    status, blob, early = gate(ctrl, opened["broadcast"], strategy, args.chunk, key,
-                               args.cap, args.drop_after)
+    status, blob, early, closed = gate(ctrl, opened["broadcast"], strategy, args.chunk, key,
+                                       args.cap, args.drop_after)
     state, reason, carry = "committed", None, None
     if early is not None:
         state, reason = "aborted", f"{early.get('type', 'message').lower()} arrived before storage closed"
@@ -579,21 +629,33 @@ def participant_round(ctrl: Conn, opened: dict, args, key: bytes | None, ledger:
             conflict = ledger.conflict(round_id=rid, payload_digest=carry.payload_digest)
             if conflict:
                 state, reason = "aborted", conflict
-    # Feedback: status, a key-independent reason, and the carry size (constant
-    # for honest receivers). No offsets, no digests of the sample.
+    entry = None
+    if not honest:
+        if args.cap is not None:  # bounded: at most one carry survives this deadline
+            for old in memory.values():
+                old["carry"] = old["replay"] = None
+        entry = {"carry": carry if state == "committed" else None, "seed": None,
+                 "ciphertext": None, "replay": None}
+        memory[str(opened["index"])] = entry
+    # Feedback: status, a key-independent reason, the carry size (constant for
+    # honest receivers) and when storage closed. No offsets, no digests.
     ctrl.send({"type": "COMMIT", "round": opened["round"], "name": name,
                "status": "committed" if state == "committed" else "aborted",
                "reason": reason, "carried_bytes": res["carried_bytes"],
-               "composition": res["composition"]})
+               "composition": res["composition"], "storage_closed_wall": closed})
 
-    seed = ciphertext = None
+    seed = None
     t_seed = None
     while True:
         msg = ctrl.recv(timeout=None)
         kind = msg["type"]
         if kind == "CLOSE":
             break
-        if kind == "SEED":
+        if kind == "PROBE" and not honest:
+            # Storage has closed: can the broadcast still be fetched? It must not.
+            entry["replay"] = try_replay(opened["broadcast"], rid)
+            res["replay_probe"] = "found" if entry["replay"] is not None else "none"
+        elif kind == "SEED":
             srid, sval = bytes.fromhex(msg["round"]), bytes.fromhex(msg["seed"])
             if state == "committed":
                 if srid != rid:
@@ -604,6 +666,8 @@ def participant_round(ctrl: Conn, opened: dict, args, key: bytes | None, ledger:
                     state, reason = "aborted", c
                 else:
                     seed, state, t_seed = sval, "seeded", time.monotonic()
+                    if entry is not None:
+                        entry["seed"] = sval
                 if role == "alice":
                     if state == "seeded":
                         inputs = (rid, carry.payload_digest, sha256(seed))
@@ -612,9 +676,10 @@ def participant_round(ctrl: Conn, opened: dict, args, key: bytes | None, ledger:
                         carry = None  # drop the sample: the pad is spent
                         res["ciphertext"] = ct.hex()
                         res["pad_inputs"] = [x.hex() for x in inputs]
+                        # The broadcast digest stays local: the recorders get
+                        # only the round id, seed, ciphertext (and key, in tests).
                         ctrl.send({"type": "CIPHERTEXT", "round": rid.hex(),
-                                   "broadcast": inputs[1].hex(), "seed": inputs[2].hex(),
-                                   "ciphertext": ct.hex()})
+                                   "seed": inputs[2].hex(), "ciphertext": ct.hex()})
                         state = "done"
                     else:
                         ctrl.send({"type": "REFUSED", "round": rid.hex(), "reason": reason})
@@ -625,17 +690,17 @@ def participant_round(ctrl: Conn, opened: dict, args, key: bytes | None, ledger:
             else:
                 res["alarms"].append("seed ignored after abort")
         elif kind == "CIPHERTEXT":
-            ciphertext = msg
+            ct = bytes.fromhex(msg["ciphertext"])
+            if entry is not None and msg["round"] == rid.hex():
+                entry["ciphertext"] = ct
             if role == "bob":
                 if state != "seeded":
                     res["alarms"].append(f"ciphertext ignored ({state})")
                     continue
-                ct = bytes.fromhex(msg["ciphertext"])
-                inputs = (rid, carry.payload_digest, sha256(seed))
-                if (msg["round"], msg["broadcast"], msg["seed"]) != tuple(x.hex() for x in inputs) \
-                        or len(ct) != PAD_BYTES:
-                    state, reason = "aborted", "ciphertext is bound to a different round, broadcast or seed"
+                if (msg["round"], msg["seed"]) != (rid.hex(), sha256(seed).hex()) or len(ct) != PAD_BYTES:
+                    state, reason = "aborted", "ciphertext is bound to a different round or seed"
                     continue
+                inputs = (rid, carry.payload_digest, sha256(seed))
                 conflict = ledger.conflict(*inputs)
                 if conflict:
                     state, reason = "aborted", f"duplicate: {conflict}"
@@ -646,17 +711,9 @@ def participant_round(ctrl: Conn, opened: dict, args, key: bytes | None, ledger:
                 res["latency_ms"] = round(1000 * (time.monotonic() - t_seed), 3)
                 carry = None
                 state = "done"
-        elif kind == "DISCLOSE" and not honest:
-            dkey = bytes.fromhex(msg["key"])
-            held, sample = sample_from_carry(carry, dkey) if carry else (0, None)
-            res["held_blocks"] = held
-            replay = try_replay(opened["broadcast"], rid)
-            res["replay_source"] = replay is not None
-            if sample is None and replay is not None:
-                sample = b"".join(replay[o : o + n] for o, n in block_offsets(dkey))
-            if sample is not None and seed is not None and ciphertext is not None:
-                res["plaintext"] = xor(bytes.fromhex(ciphertext["ciphertext"]),
-                                       derive_pad(sample, seed)).hex()
+        elif kind == "DISCLOSE" and not honest:  # one-use trials: this round's key only
+            res.update(recorder_recover(entry, bytes.fromhex(msg["key"])))
+            res["recovery"] = "after this round's commitment"
     res["status"], res["reason"] = state, reason
     return res
 
@@ -664,18 +721,29 @@ def participant_round(ctrl: Conn, opened: dict, args, key: bytes | None, ledger:
 def participant_main(args) -> int:
     ctrl = connect(args.coordinator)
     ctrl.send({"type": "HELLO", "name": args.name, "role": args.role})
-    key = ledger = None
+    keys = ledger = None
     if args.role in ("alice", "bob"):
-        key = Path(args.key_file).read_bytes()
-        if len(key) != KEY_BYTES:
-            raise SystemExit("the key file must hold exactly 24 bytes")
+        data = Path(args.key_file).read_bytes()
+        if not data or len(data) % KEY_BYTES:
+            raise SystemExit("the key file must hold one or more 24-byte keys")
+        keys = [data[i : i + KEY_BYTES] for i in range(0, len(data), KEY_BYTES)]
         ledger = Ledger(args.ledger)
-    while True:
-        msg = ctrl.recv(timeout=None)
-        if msg["type"] == "BYE":
-            return 0
-        if msg["type"] == "OPEN":
-            ctrl.send(participant_round(ctrl, msg, args, key, ledger))
+    memory: dict[str, dict] = {}  # recorders: what survives across rounds
+    try:
+        while True:
+            msg = ctrl.recv(timeout=None)
+            if msg["type"] == "BYE":
+                return 0
+            if msg["type"] == "OPEN":
+                ctrl.send(participant_round(ctrl, msg, args, keys, ledger, memory))
+            elif msg["type"] == "FINAL_DISCLOSE" and args.role == "recorder":
+                # Key reuse: the key arrives only after the final commitment.
+                key = bytes.fromhex(msg["key"])
+                ctrl.send({"type": "FINAL", "name": args.name,
+                           "rounds": {i: recorder_recover(e, key) for i, e in memory.items()}})
+    finally:
+        if ledger is not None:
+            ledger.close()
 
 
 # --------------------------------------------------------------------------
@@ -784,19 +852,39 @@ class Plan:
     truncate_at: int | None = None
     seed_fault: str | None = None  # "early" | "wrong-round" | "double"
     kill_alice_after_ciphertext: bool = False
+    key_index: int = 0
+
+
+KEY_MODES = ("one-use", "reuse")
 
 
 class Coordinator:
-    def __init__(self, listen: str, key: bytes | None, disclose: bool):
+    """The harness.
+
+    Key schedules (test-only disclosure to the recorders):
+    * one-use: every round has its own independently drawn key, disclosed
+      right after that round's commitments (independent `stratified_bsm`
+      trials);
+    * reuse: one key for every round, disclosed only after the final
+      commitment (`KeyReuse.stratified_reuse`).
+    """
+
+    def __init__(self, listen: str, keys: list[bytes] | None, key_mode: str, disclose: bool):
         host, port = parse_addr(listen)
         self.server = socket.create_server((host, port))
         self.addr = f"{host}:{self.server.getsockname()[1]}"
         self.peers: dict[str, Conn] = {}
         self.peer_hosts: dict[str, str] = {}
-        self.key = key
-        self.disclose = disclose and key is not None
+        self.keys = keys
+        self.key_mode = key_mode
+        self.disclose = disclose and bool(keys)
         self.hooks: dict[str, Callable[[], None]] = {}
         self.last_seed: bytes | None = None
+        self.events: list[dict] = []
+
+    def log(self, event: str, peer: str, round_index: int | None, key_index: int | None) -> None:
+        self.events.append({"seq": len(self.events), "event": event, "peer": peer,
+                            "round_index": round_index, "key_index": key_index})
 
     def register(self, names: list[str], timeout: float = 60) -> None:
         self.server.settimeout(timeout)
@@ -830,7 +918,8 @@ class Coordinator:
         bhost = ready.get("host") or self.peer_hosts["broadcaster"]
         addr = f"{bhost}:{ready['port']}"
         t0 = time.monotonic()
-        self.broadcast_to(names, {"type": "OPEN", "round": rid.hex(), "broadcast": addr})
+        self.broadcast_to(names, {"type": "OPEN", "round": rid.hex(), "index": plan.index,
+                                  "key_index": plan.key_index, "broadcast": addr})
         seed, seed_source = None, "early (fault)"
         if plan.seed_fault == "early":  # fault: seed exists while storage is open
             seed = secrets.token_bytes(SEED_BYTES)
@@ -839,15 +928,23 @@ class Coordinator:
         for n in names:
             commits[n] = self.peers[n].recv()
             commit_ms[n] = round(1000 * (time.monotonic() - t0), 3)
+            self.log("commit", n, plan.index, plan.key_index)
         sent = b.recv()
-        t_close = time.monotonic()
-        seed_drawn_ms = None
+        t_reports = time.monotonic()  # coordinator has every COMMIT and SENT
+        # Storage is closed. Before the seed exists, the recorders probe whether
+        # the broadcast can still be fetched (a replay source).
+        self.broadcast_to(recorders, {"type": "PROBE", "round": rid.hex()})
+        for n in recorders:
+            self.log("probe", n, plan.index, None)
+        timing = {"seed_ms_after_last_report": None, "seed_ms_after_last_child_exit": None}
         if plan.seed_fault != "early":
-            # The storage phase is closed: every gate has reported and every
-            # storage child has exited. Only now does the seed come to exist.
             if plan.seed is None:
                 seed, seed_source = secrets.token_bytes(SEED_BYTES), "fresh"
-                seed_drawn_ms = round(1000 * (time.monotonic() - t_close), 3)
+                drawn_mono, drawn_wall = time.monotonic(), time.time()
+                exits = [c["storage_closed_wall"] for c in commits.values() if c.get("storage_closed_wall")]
+                timing["seed_ms_after_last_report"] = round(1000 * (drawn_mono - t_reports), 3)
+                if exits:  # wall clocks: meaningful only when every gate shares this host's clock
+                    timing["seed_ms_after_last_child_exit"] = round(1000 * (drawn_wall - max(exits)), 3)
             else:
                 seed = plan.seed
                 seed_source = "replayed (fault)" if plan.replay_payload and plan.index else "test vector"
@@ -869,25 +966,43 @@ class Coordinator:
                                     "composition": commits["alice"]["composition"],
                                     "alarms": [], "plaintext": None,
                                     "ciphertext": alice_out["ciphertext"],
-                                    "pad_inputs": [alice_out["round"], alice_out["broadcast"],
-                                                   alice_out["seed"]]}
+                                    "pad_inputs": [alice_out["round"], None, alice_out["seed"]]}
         if alice_out and alice_out["type"] == "CIPHERTEXT":
             self.broadcast_to([n for n in names if n != "alice"], alice_out)
-        if self.disclose:  # test only: the key is never disclosed in a deployment
-            self.broadcast_to(recorders, {"type": "DISCLOSE", "round": rid.hex(), "key": self.key.hex()})
+        if self.disclose and self.key_mode == "one-use":  # test only
+            self.broadcast_to(recorders, {"type": "DISCLOSE", "round": rid.hex(),
+                                          "key": self.keys[plan.key_index].hex()})
+            for n in recorders:
+                self.log("disclose", n, plan.index, plan.key_index)
         live = [n for n in names if n in self.peers]
         self.broadcast_to(live, {"type": "CLOSE", "round": rid.hex()})
         for n in live:
             results[n] = self.peers[n].recv()
         return {"index": plan.index, "round": rid.hex(), "mode": plan.mode,
-                "seed_fault": plan.seed_fault, "replay_payload": plan.replay_payload,
-                "truncate_at": plan.truncate_at, "broadcast": sent["broadcast"],
-                "frame_bytes": sent["frame_bytes"], "subscribers": sent["subscribers"],
+                "key_index": plan.key_index, "seed_fault": plan.seed_fault,
+                "replay_payload": plan.replay_payload, "truncate_at": plan.truncate_at,
+                "broadcast": sent["broadcast"], "frame_bytes": sent["frame_bytes"],
+                "subscribers": sent["subscribers"],
                 "broadcaster_retained_bytes": sent["retained_bytes"],
                 "seed_sha256": sha256(seed).hex() if seed else None,
-                "seed_source": seed_source, "seed_drawn_ms_after_close": seed_drawn_ms,
+                "seed_source": seed_source, **timing,
                 "commits": commits, "commit_ms": commit_ms,
                 "alice": alice_out, "results": results}
+
+    def final_disclose(self, reports: list[dict]) -> None:
+        """Key reuse: disclose the one key only after the final commitment."""
+        if not (self.disclose and self.key_mode == "reuse" and reports):
+            return
+        recorders = [n for n in ROLES if n.startswith("recorder") and n in self.peers]
+        self.broadcast_to(recorders, {"type": "FINAL_DISCLOSE", "key": self.keys[0].hex()})
+        for n in recorders:
+            self.log("disclose", n, None, 0)
+            final = self.peers[n].recv()
+            for r in reports:
+                out = final["rounds"].get(str(r["index"]))
+                if out and n in r["results"]:
+                    r["results"][n].update(out)
+                    r["results"][n]["recovery"] = "after the final commitment"
 
     def finish(self) -> None:
         for n, conn in list(self.peers.items()):
@@ -905,9 +1020,10 @@ class Coordinator:
 
 SCENARIOS = ("clean", "early-seed", "wrong-round-seed", "double-seed", "truncate", "bob-loss",
              "replay", "restart-alice", "replay-frame", "overflow", "leak-replay")
+REPLAY_SCENARIOS = ("replay", "restart-alice", "replay-frame")
 
 
-def make_plans(scenario: str, rounds: int, vectors: bool) -> list[Plan]:
+def make_plans(scenario: str, rounds: int, vectors: bool, key_mode: str) -> list[Plan]:
     mode = "vector" if vectors else "live"
 
     def fresh(i: int) -> Plan:
@@ -915,32 +1031,45 @@ def make_plans(scenario: str, rounds: int, vectors: bool) -> list[Plan]:
                     seed=vector_seed(i) if vectors else None)
 
     if scenario in ("clean", "leak-replay", "overflow", "bob-loss"):
-        return [fresh(i) for i in range(rounds)]
-    if scenario in ("early-seed", "wrong-round-seed", "double-seed"):
-        p = fresh(0)
-        p.seed_fault = scenario.removesuffix("-seed")
-        return [p]
-    if scenario == "truncate":
-        p = fresh(0)
-        p.truncate_at = HEADER.size + BROADCAST_BYTES // 2
-        return [p]
-    first = fresh(0)
-    if scenario in ("replay", "restart-alice"):
+        plans = [fresh(i) for i in range(rounds)]
+    elif scenario in ("early-seed", "wrong-round-seed", "double-seed"):
+        plans = [fresh(0)]
+        plans[0].seed_fault = scenario.removesuffix("-seed")
+    elif scenario == "truncate":
+        plans = [fresh(0)]
+        plans[0].truncate_at = HEADER.size + BROADCAST_BYTES // 2
+    elif scenario in ("replay", "restart-alice"):
+        first = fresh(0)
         first.kill_alice_after_ciphertext = scenario == "restart-alice"
-        again = Plan(1, first.round_id, mode, seed=None, replay_payload=True)
-        return [first, again]  # second round reuses round id, broadcast and seed
-    if scenario == "replay-frame":
+        # second round reuses the round id, the broadcast and the seed
+        plans = [first, Plan(1, first.round_id, mode, seed=None, replay_payload=True)]
+    elif scenario == "replay-frame":
         again = fresh(1)
         again.replay_payload = True  # fresh round id and seed, recycled broadcast
-        return [first, again]
-    raise ValueError(scenario)
+        plans = [fresh(0), again]
+    else:
+        raise ValueError(scenario)
+    for p in plans:
+        p.key_index = p.index if key_mode == "one-use" else 0
+    return plans
 
 
-def evaluate(scenario: str, reports: list[dict], disclose: bool) -> list[tuple[str, bool, str]]:
-    checks: list[tuple[str, bool, str]] = []
+def resolve_key_mode(requested: str | None, scenario: str, vectors: bool) -> str:
+    if vectors or scenario in REPLAY_SCENARIOS:
+        # Vector keys are public; replay tests are about reusing one key.
+        if requested == "one-use":
+            raise SystemExit("--vectors and the replay scenarios use --key-mode reuse")
+        return "reuse"
+    return requested or "one-use"
 
-    def check(name: str, ok: bool, detail: str = "") -> None:
-        checks.append((name, bool(ok), detail))
+
+def evaluate(scenario: str, reports: list[dict], events: list[dict],
+             key_mode: str) -> list[tuple[str, bool | None, str]]:
+    """Each check passes (True), fails (False) or was not tested (None)."""
+    checks: list[tuple[str, bool | None, str]] = []
+
+    def check(name: str, ok: bool | None, detail: str = "") -> None:
+        checks.append((name, ok if ok is None else bool(ok), detail))
 
     rec = RECORD.hex()
     res = [r["results"] for r in reports]
@@ -948,20 +1077,48 @@ def evaluate(scenario: str, reports: list[dict], disclose: bool) -> list[tuple[s
         worst = max(r["commits"]["recorder-bounded"]["carried_bytes"] for r in reports)
         check("bounded recorder carried at most 6,250 bytes across every deadline",
               worst <= STORAGE_CAP, f"largest carry {worst:,} B")
-        leaked = [r["round"][:8] for r, x in zip(reports, res)
-                  if x["recorder-bounded"].get("plaintext") == rec]
-        replay = [r["round"][:8] for r, x in zip(reports, res)
-                  if x["recorder-bounded"].get("replay_source")]
-        detail = "no replay source found after the deadline" if not (leaked or replay) else \
-            f"HARNESS LEAK: replayable broadcast in rounds {replay}; record recovered in {leaked}"
-        check("bounded recorder recovered no record (no replayable input)", not leaked and not replay, detail)
+        probes = [x["recorder-bounded"].get("replay_probe") for x in res]
+        found = [r["round"][:8] for r, p in zip(reports, probes) if p == "found"]
+        if None in probes:
+            check("replay probe ran after every storage deadline", False,
+                  f"no probe result in {probes.count(None)} round(s)")
+        else:
+            check("replay probe after each deadline found no replayable broadcast", not found,
+                  f"HARNESS LEAK: broadcast still fetchable in rounds {found}" if found
+                  else f"probed in {len(probes)}/{len(probes)} rounds")
+        attempted = [x["recorder-bounded"] for x in res if x["recorder-bounded"]["recovery"] != "untested"]
+        leaked = [x for x in attempted if x.get("plaintext") == rec]
+        if not attempted:
+            check("bounded recorder recovered no record after key disclosure", None,
+                  "untested: no key disclosure")
+        else:
+            check("bounded recorder recovered no record after key disclosure", not leaked,
+                  f"HARNESS LEAK: recovered in {len(leaked)} round(s)" if leaked
+                  else f"attempted in {len(attempted)}/{len(res)} rounds")
+        # No key may reach the bounded recorder while a storage commitment that
+        # uses it is still to come.
+        late = []
+        for d in (e for e in events if e["event"] == "disclose" and e["peer"] == "recorder-bounded"):
+            late += [c for c in events if c["event"] == "commit" and c["peer"] == "recorder-bounded"
+                     and c["key_index"] == d["key_index"] and c["seq"] > d["seq"]]
+        discl = [e for e in events if e["event"] == "disclose" and e["peer"] == "recorder-bounded"]
+        keys_used = [r["key_index"] for r in reports]
+        detail = (f"{key_mode}: " + (f"{len(set(keys_used))} independent keys, each disclosed after its round"
+                                     if key_mode == "one-use"
+                                     else "one key, disclosed after the final commitment")) \
+            if discl else "no disclosure"
+        if key_mode == "one-use" and len(set(keys_used)) != len(keys_used):
+            late.append("key index reused across one-use rounds")
+        check("no key reached the bounded recorder before its last storage commitment under that key",
+              not late, detail if not late else f"VIOLATION: {late[:3]}")
     accepted = [x["bob"] for x in res if x.get("bob", {}).get("plaintext")]
     check("every plaintext Bob accepted is the exact record",
           all(b["plaintext"] == rec for b in accepted), f"{len(accepted)} accepted")
     bob_inputs = [tuple(b["pad_inputs"]) for b in accepted]
     alice_inputs = [tuple(x["alice"]["pad_inputs"]) for x in res
                     if x.get("alice", {}).get("pad_inputs")]
-    reused = any(len({t[i] for t in alice_inputs}) != len(alice_inputs) for i in range(3))
+    reused = any(len({t[i] for t in alice_inputs if t[i] is not None})
+                 != len([t for t in alice_inputs if t[i] is not None]) for i in range(3))
     check("no round, broadcast or seed was used for two ciphertexts", not reused,
           f"{len(alice_inputs)} ciphertexts")
     check("no ciphertext was accepted twice", len(set(bob_inputs)) == len(bob_inputs))
@@ -977,17 +1134,23 @@ def evaluate(scenario: str, reports: list[dict], disclose: bool) -> list[tuple[s
         n_ok = sum(1 for x in res if x["bob"].get("plaintext") == rec)
         check("Bob recovered the fixed record in every round", n_ok == len(reports),
               f"{n_ok}/{len(reports)} rounds")
-        if disclose and "recorder-control" in res[0]:
-            n_c = sum(1 for x in res if x["recorder-control"].get("plaintext") == rec)
+        if scenario == "clean":
+            committed = all(r["commits"][n]["status"] == "committed"
+                            for r in reports for n in ROLES if n.startswith("recorder") and n in r["commits"])
+            check("both recorders committed in every round (the negative control is valid)", committed)
+        if "recorder-control" in res[0]:
+            tried = [x["recorder-control"] for x in res if x["recorder-control"]["recovery"] != "untested"]
+            n_c = sum(1 for x in tried if x.get("plaintext") == rec)
             check("full-recording control reconstructed the pad after key disclosure",
-                  n_c == len(reports), f"{n_c}/{len(reports)} rounds")
+                  (n_c == len(reports)) if tried else None,
+                  f"{n_c}/{len(reports)} rounds" if tried else "untested: no key disclosure")
         if reports[0]["mode"] == "vector":
             ok = all(r["alice"]["ciphertext"] == vector(r["index"])["ciphertext"] for r in reports)
             check("ciphertexts match the published test vectors", ok)
         live = [r for r in reports if r["mode"] == "live"]
         if live:
-            check("every live seed was drawn after every storage child exited",
-                  all(r["seed_source"] == "fresh" and r["seed_drawn_ms_after_close"] is not None
+            check("every live seed was drawn after the coordinator held every storage report",
+                  all(r["seed_source"] == "fresh" and r["seed_ms_after_last_report"] is not None
                       for r in live))
     if scenario == "overflow":
         c = [r["commits"]["recorder-bounded"] for r in reports]
@@ -1008,7 +1171,7 @@ def evaluate(scenario: str, reports: list[dict], disclose: bool) -> list[tuple[s
     if scenario == "bob-loss":
         check("Bob accepted no plaintext from an incomplete frame", not accepted)
         check("Alice still emitted her ciphertexts", sum(ct_count(r) for r in reports) == len(reports))
-    if scenario in ("replay", "restart-alice", "replay-frame"):
+    if scenario in REPLAY_SCENARIOS:
         first, second = res[0], res[1]
         check("round 1 delivered the record", first["bob"].get("plaintext") == rec)
         check("the replayed round produced no ciphertext", ct_count(reports[1]) == 0,
@@ -1025,36 +1188,48 @@ def fmt_comp(comp: dict) -> str:
     return " + ".join(f"{k} {v:,}" for k, v in sorted(comp.items(), key=lambda kv: -kv[1]))
 
 
-def render(reports: list[dict], checks, scenario: str, vectors: bool) -> str:
+def render(reports: list[dict], checks, scenario: str, vectors: bool, key_mode: str) -> str:
     rec = RECORD.hex()
+    schedule = {"one-use": "one-use trials: an independent key per round, disclosed to the recorders "
+                           "after that round's commitments (test only)",
+                "reuse": "key reuse: one key for every round, disclosed to the recorders only after "
+                         "the final commitment (test only)"}[key_mode]
     lines = [
-        "PSIC testbed: 192-bit key -> 512-bit pad (Lean: StratifiedKey512.stratified_bsm)",
+        "PSIC testbed: 192-bit key -> 512-bit pad (Lean: StratifiedKey512.stratified_bsm"
+        + (", stratified_reuse)" if key_mode == "reuse" else ")"),
         f"broadcast {BROADCAST_BYTES:,} B/round (frame {FRAME_BYTES:,} B), public seed {SEED_BYTES:,} B, "
         f"record {PAD_BYTES} B, recorder cap {STORAGE_CAP:,} B",
         f"scenario: {scenario}; mode: "
         + ("TEST VECTORS (deterministic: frames and seeds are replayable from public labels)"
            if vectors else "live (frames from os randomness, never written to disk; seed drawn after close)"),
+        f"keys: {schedule}",
+        "recorders receive after commitment: round id, seed, ciphertext (and the key, in tests)",
         "",
     ]
     for r in reports:
-        head = f"Round {r['index'] + 1}  id {r['round'][:16]}"
+        head = f"Round {r['index'] + 1}  id {r['round'][:16]}  key #{r['key_index']}"
         notes = [x for x in (r["seed_fault"] and f"seed fault: {r['seed_fault']}",
                              r["replay_payload"] and "broadcast replayed",
                              r["truncate_at"] and f"frame truncated at {r['truncate_at']:,} B") if x]
         lines.append(head + (f"  [{'; '.join(notes)}]" if notes else ""))
-        if r["seed_drawn_ms_after_close"] is not None:
-            lines.append(f"  seed drawn {r['seed_drawn_ms_after_close']} ms after the storage phase closed")
+        if r["seed_ms_after_last_report"] is not None:
+            line = (f"  seed drawn {r['seed_ms_after_last_report']} ms after the coordinator held every "
+                    f"storage report")
+            if r["seed_ms_after_last_child_exit"] is not None:
+                line += f"; {r['seed_ms_after_last_child_exit']} ms after the last storage child was reaped"
+            lines.append(line)
         else:
             lines.append(f"  seed: {r['seed_source']}")
         lines.append("  carried across the storage deadline (before the seed existed):")
         lines.append(f"    {'broadcaster':<18}{r['broadcaster_retained_bytes']:>9,} B  "
                      + ("(test fault: frame retained)" if r["broadcaster_retained_bytes"]
                         else "(payload dropped after sending)"))
-        lines.append(f"    {'coordinator':<18}{DIGEST_BYTES:>9,} B  broadcast digest (public)")
+        lines.append(f"    {'coordinator':<18}{DIGEST_BYTES:>9,} B  broadcast digest (harness only; "
+                     "never sent to participants)")
         for n in ROLES:
             if n not in r["commits"]:
                 continue
-            c, x = r["commits"][n], r["results"].get(n, {})
+            c = r["commits"][n]
             size = c["carried_bytes"]
             tag = ""
             if n == "recorder-bounded":
@@ -1079,27 +1254,39 @@ def render(reports: list[dict], checks, scenario: str, vectors: bool) -> str:
                 else:
                     out = f"accepted nothing: {x['reason']}"
             else:
-                if x.get("plaintext") == rec:
-                    out = "recovered the record after test-only key disclosure"
-                    if x.get("replay_source"):
+                probe = {"none": "replay probe: nothing fetchable", "found": "replay probe: BROADCAST FETCHABLE",
+                         None: "replay probe: did not run"}[x.get("replay_probe")]
+                if x.get("recovery") == "untested":
+                    out = "recovery untested (no key disclosure)"
+                elif x.get("plaintext") == rec:
+                    out = f"recovered the record ({x['recovery']})"
+                    if x.get("via_replay"):
                         out += " via a REPLAY of the broadcast"
                 elif not r["commits"][n]["carried_bytes"]:
                     out = f"nothing carried ({r['commits'][n]['reason']})"
                 elif x.get("held_blocks") == 48 and not r["alice"]:
                     out = "holds the full sample, but no ciphertext was emitted"
-                elif "held_blocks" in x:
-                    out = (f"pad not recovered: holds {x['held_blocks']} of 48 selected blocks; "
-                           + ("replay source found" if x.get("replay_source") else "no replay source"))
+                elif x.get("held_blocks") == 0:
+                    out = "pad not recovered: carry dropped at a later deadline"
                 else:
-                    out = f"no recovery attempt ({x['reason'] or x['status']})"
+                    out = f"pad not recovered: holds {x.get('held_blocks')} of 48 selected blocks"
+                out += f"; {probe}"
             if x.get("alarms"):
                 out += f"  [alarms: {', '.join(x['alarms'])}]"
             lines.append(f"    {n:<18}{out}")
         lines.append("")
     lines.append("Checks:")
     for name, ok, detail in checks:
-        lines.append(f"  {'PASS' if ok else 'FAIL'}  {name}" + (f"  ({detail})" if detail else ""))
+        label = "SKIP" if ok is None else ("PASS" if ok else "FAIL")
+        lines.append(f"  {label}  {name}" + (f"  ({detail})" if detail else ""))
     return "\n".join(lines)
+
+
+def write_report(path: str, scenario: str, args, key_mode: str, reports, events, checks) -> None:
+    Path(path).write_text(json.dumps({
+        "scenario": scenario, "vectors": args.vectors, "key_mode": key_mode, "reports": reports,
+        "events": events, "checks": [{"name": n, "ok": ok, "detail": d} for n, ok, d in checks]},
+        indent=1))
 
 
 # --------------------------------------------------------------------------
@@ -1108,18 +1295,23 @@ def render(reports: list[dict], checks, scenario: str, vectors: bool) -> str:
 
 
 def run_main(args) -> int:
+    key_mode = resolve_key_mode(args.key_mode, args.scenario, args.vectors)
+    plans = make_plans(args.scenario, args.rounds, args.vectors, key_mode)
+    n_keys = max(p.key_index for p in plans) + 1
     with tempfile.TemporaryDirectory(prefix="psic-testbed-") as tmp:
         tmp = Path(tmp)
-        key = vector_key() if args.vectors else secrets.token_bytes(KEY_BYTES)
-        key_file = tmp / "sampling.key"
+        keys = [vector_key()] if args.vectors else [secrets.token_bytes(KEY_BYTES) for _ in range(n_keys)]
+        if len(set(keys)) != len(keys):
+            raise SystemExit("key collision")  # 2^-192 per pair
+        key_file = tmp / "sampling.keys"
         fd = os.open(key_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        os.write(fd, key)
+        os.write(fd, b"".join(keys))
         os.close(fd)
-        coord = Coordinator("127.0.0.1:0", key, disclose=not args.no_disclose)
+        coord = Coordinator("127.0.0.1:0", keys, key_mode, disclose=not args.no_disclose)
         me = [sys.executable, str(Path(__file__).resolve())]
         bcmd = me + ["broadcaster", "--coordinator", coord.addr, "--bind", "127.0.0.1",
                      "--send-chunk", str(args.send_chunk)]
-        if args.scenario in ("replay", "restart-alice", "replay-frame"):
+        if args.scenario in REPLAY_SCENARIOS:
             bcmd.append("--fault-retain")
         if args.scenario == "leak-replay":
             bcmd.append("--fault-leak")
@@ -1151,7 +1343,6 @@ def run_main(args) -> int:
         coord.hooks["kill-alice"] = kill_alice
         try:
             coord.register(["broadcaster"] + names)
-            plans = make_plans(args.scenario, args.rounds, args.vectors)
             reports = []
             for plan in plans:
                 if plan.replay_payload and plan.seed is None and plan.round_id == plans[0].round_id:
@@ -1160,6 +1351,7 @@ def run_main(args) -> int:
                 if "alice" not in coord.peers:  # restart after a kill
                     procs["alice"] = subprocess.Popen(pcmd("alice"))
                     coord.register(["alice"])
+            coord.final_disclose(reports)
         finally:
             coord.finish()
             for p in procs.values():
@@ -1167,33 +1359,39 @@ def run_main(args) -> int:
                     p.wait(timeout=30)
                 except subprocess.TimeoutExpired:
                     p.kill()
-        checks = evaluate(args.scenario, reports, not args.no_disclose)
-        print(render(reports, checks, args.scenario, args.vectors))
+        checks = evaluate(args.scenario, reports, coord.events, key_mode)
+        print(render(reports, checks, args.scenario, args.vectors, key_mode))
         if args.json:
-            Path(args.json).write_text(json.dumps({"scenario": args.scenario, "vectors": args.vectors,
-                                                   "reports": reports,
-                                                   "checks": [{"name": n, "ok": ok, "detail": d}
-                                                              for n, ok, d in checks]}, indent=1))
-        return 0 if all(ok for _, ok, _ in checks) else 1
+            write_report(args.json, args.scenario, args, key_mode, reports, coord.events, checks)
+        return 1 if any(ok is False for _, ok, _ in checks) else 0
 
 
 def coordinator_main(args) -> int:
     """Harness for participants started separately (possibly on other hosts)."""
-    key = Path(args.disclose_key_file).read_bytes() if args.disclose_key_file else None
-    coord = Coordinator(args.listen, key, disclose=key is not None)
+    key_mode = resolve_key_mode(args.key_mode, "clean", args.vectors)
+    keys = None
+    if args.disclose_key_file:
+        data = Path(args.disclose_key_file).read_bytes()
+        keys = [data[i : i + KEY_BYTES] for i in range(0, len(data), KEY_BYTES)]
+    plans = make_plans("clean", args.rounds, args.vectors, key_mode)
+    if keys is not None and max(p.key_index for p in plans) >= len(keys):
+        raise SystemExit(f"{key_mode} with {args.rounds} rounds needs "
+                         f"{max(p.key_index for p in plans) + 1} keys in the key file")
+    coord = Coordinator(args.listen, keys, key_mode, disclose=keys is not None)
     names = list(ROLES) if not args.no_control else [n for n in ROLES if n != "recorder-control"]
     print(f"coordinator listening on {coord.addr}; waiting for broadcaster and {', '.join(names)}",
           file=sys.stderr)
     try:
         coord.register(["broadcaster"] + names, timeout=args.wait)
-        reports = [coord.run_round(p) for p in make_plans("clean", args.rounds, args.vectors)]
+        reports = [coord.run_round(p) for p in plans]
+        coord.final_disclose(reports)
     finally:
         coord.finish()
-    checks = evaluate("clean", reports, key is not None)
-    print(render(reports, checks, "clean", args.vectors))
+    checks = evaluate("clean", reports, coord.events, key_mode)
+    print(render(reports, checks, "clean", args.vectors, key_mode))
     if args.json:
-        Path(args.json).write_text(json.dumps({"reports": reports}, indent=1))
-    return 0 if all(ok for _, ok, _ in checks) else 1
+        write_report(args.json, "clean", args, key_mode, reports, coord.events, checks)
+    return 1 if any(ok is False for _, ok, _ in checks) else 0
 
 
 def vectors_main(args) -> int:
@@ -1223,6 +1421,9 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--alice-chunk", type=int, default=1000)
     r.add_argument("--bob-chunk", type=int, default=4096)
     r.add_argument("--send-chunk", type=int, default=1460)
+    r.add_argument("--key-mode", choices=KEY_MODES,
+                   help="one-use (default): an independent key per round, disclosed after that "
+                        "round; reuse: one key, disclosed after the final commitment")
     r.add_argument("--no-disclose", action="store_true", help="skip the test-only key disclosure")
     r.add_argument("--no-control", action="store_true", help="omit the full-recording control")
     r.add_argument("--json", help="write the full report as JSON")
@@ -1231,7 +1432,9 @@ def main(argv: list[str] | None = None) -> int:
     c.add_argument("--listen", default="0.0.0.0:7400")
     c.add_argument("--rounds", type=int, default=1)
     c.add_argument("--vectors", action="store_true")
-    c.add_argument("--disclose-key-file", help="test only: disclose this key to the recorders")
+    c.add_argument("--key-mode", choices=KEY_MODES)
+    c.add_argument("--disclose-key-file",
+                   help="test only: the participants' key file, disclosed to the recorders")
     c.add_argument("--no-control", action="store_true")
     c.add_argument("--wait", type=float, default=600)
     c.add_argument("--json")

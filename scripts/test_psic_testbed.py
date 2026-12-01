@@ -133,11 +133,53 @@ class LedgerTests(unittest.TestCase):
             first = tb.Ledger(path)
             self.assertIsNone(first.conflict(r, b, s))
             first.consume(r, b, s)
+            first.close()  # the process exits (the kernel would release the lock)
             restarted = tb.Ledger(path)  # a new process reading the same file
             self.assertEqual(restarted.conflict(round_id=r), "round already consumed")
             self.assertEqual(restarted.conflict(payload_digest=b), "broadcast already used")
             self.assertEqual(restarted.conflict(seed_digest=s), "public seed already used")
             self.assertIsNone(restarted.conflict(*(secrets.token_bytes(n) for n in (16, 32, 32))))
+            restarted.close()
+
+    def test_single_writer(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "alice.ledger"
+            owner = tb.Ledger(path)
+            with self.assertRaises(tb.LedgerBusy):
+                tb.Ledger(path)  # a second opener is refused while the first owns it
+            owner.consume(*(secrets.token_bytes(n) for n in (16, 32, 32)))
+            owner.close()
+            after = tb.Ledger(path)  # restart succeeds after release, with the history
+            self.assertEqual(len(after.rounds), 1)
+            after.close()
+
+
+class KeySchedule(unittest.TestCase):
+    """The event-order check rejects a key disclosed before a commitment under it."""
+
+    @staticmethod
+    def events(order):
+        return [{"seq": i, "event": e, "peer": "recorder-bounded", "round_index": r, "key_index": k}
+                for i, (e, r, k) in enumerate(order)]
+
+    def schedule_ok(self, order, key_indices, key_mode):
+        reports = [{"round": "%032x" % i, "key_index": k, "mode": "live",
+                    "commits": {"recorder-bounded": {"carried_bytes": 6217, "status": "committed"},
+                                "alice": {"status": "aborted"}, "bob": {"status": "aborted"}},
+                    "results": {"recorder-bounded": {"replay_probe": "none", "recovery": "untested"}},
+                    "alice": None} for i, k in enumerate(key_indices)]
+        checks = dict((n, ok) for n, ok, _ in tb.evaluate("x", reports, self.events(order), key_mode))
+        return checks["no key reached the bounded recorder before its last storage commitment under that key"]
+
+    def test_schedules(self):
+        one_use = [("commit", 0, 0), ("disclose", 0, 0), ("commit", 1, 1), ("disclose", 1, 1)]
+        self.assertTrue(self.schedule_ok(one_use, [0, 1], "one-use"))
+        reuse = [("commit", 0, 0), ("commit", 1, 0), ("disclose", None, 0)]
+        self.assertTrue(self.schedule_ok(reuse, [0, 0], "reuse"))
+        # The original schedule: one key for the run, disclosed after every round.
+        leaky = [("commit", 0, 0), ("disclose", 0, 0), ("commit", 1, 0), ("disclose", 1, 0)]
+        self.assertFalse(self.schedule_ok(leaky, [0, 0], "reuse"))
+        self.assertFalse(self.schedule_ok(leaky, [0, 0], "one-use"))
 
 
 def run_testbed(*args):
@@ -153,18 +195,53 @@ class EndToEnd(unittest.TestCase):
     def assert_passes(self, *args):
         proc, report = run_testbed(*args)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        self.assertTrue(all(c["ok"] for c in report["checks"]))
+        self.assertFalse([c for c in report["checks"] if c["ok"] is False])
         return report
 
     def test_live_rounds(self):
         report = self.assert_passes("--rounds", "3")
+        self.assertEqual(report["key_mode"], "one-use")
+        self.assertEqual([r["key_index"] for r in report["reports"]], [0, 1, 2])
         for r in report["reports"]:
             self.assertEqual(r["results"]["bob"]["plaintext"], tb.RECORD.hex())
             self.assertEqual(r["commits"]["alice"]["carried_bytes"], tb.HONEST_CARRY_BYTES)
             self.assertLessEqual(r["commits"]["recorder-bounded"]["carried_bytes"], tb.STORAGE_CAP)
             self.assertEqual(r["seed_source"], "fresh")
+            self.assertEqual(r["results"]["recorder-bounded"]["replay_probe"], "none")
+            self.assertEqual(r["results"]["recorder-bounded"]["recovery"], "after this round's commitment")
+            self.assertNotIn("broadcast", r["alice"])  # the digest never goes on the wire
             self.assertEqual(r["broadcaster_retained_bytes"], 0)
         self.assertEqual(len({r["broadcast"] for r in report["reports"]}), 3)
+
+    def assert_disclosed_after_commits(self, report):
+        ev = report["events"]
+        for d in (e for e in ev if e["event"] == "disclose" and e["peer"] == "recorder-bounded"):
+            later = [c for c in ev if c["event"] == "commit" and c["peer"] == "recorder-bounded"
+                     and c["key_index"] == d["key_index"] and c["seq"] > d["seq"]]
+            self.assertEqual(later, [])
+
+    def test_two_round_key_schedules(self):
+        one_use = self.assert_passes("--rounds", "2", "--key-mode", "one-use")
+        self.assert_disclosed_after_commits(one_use)
+        discl = [e for e in one_use["events"] if e["event"] == "disclose" and e["peer"] == "recorder-bounded"]
+        self.assertEqual([(e["round_index"], e["key_index"]) for e in discl], [(0, 0), (1, 1)])
+        reuse = self.assert_passes("--rounds", "2", "--key-mode", "reuse")
+        self.assert_disclosed_after_commits(reuse)
+        ev = reuse["events"]
+        last_commit = max(e["seq"] for e in ev if e["event"] == "commit")
+        discl = [e for e in ev if e["event"] == "disclose"]
+        self.assertTrue(discl and all(e["seq"] > last_commit for e in discl))
+        for r in reuse["reports"]:
+            self.assertEqual(r["key_index"], 0)
+            self.assertEqual(r["results"]["recorder-control"]["plaintext"], tb.RECORD.hex())
+            self.assertEqual(r["results"]["recorder-control"]["recovery"], "after the final commitment")
+
+    def test_no_disclosure_is_reported_untested(self):
+        report = self.assert_passes("--rounds", "1", "--no-disclose")
+        untested = {c["name"] for c in report["checks"] if c["ok"] is None}
+        self.assertEqual(untested, {"bounded recorder recovered no record after key disclosure",
+                                    "full-recording control reconstructed the pad after key disclosure"})
+        self.assertEqual(report["reports"][0]["results"]["recorder-bounded"]["replay_probe"], "none")
 
     def test_vectors_with_other_chunk_sizes(self):
         report = self.assert_passes("--vectors", "--rounds", "2", "--alice-chunk", "7",
@@ -184,8 +261,14 @@ class EndToEnd(unittest.TestCase):
         proc, report = run_testbed("--scenario", "leak-replay")
         self.assertEqual(proc.returncode, 1)
         self.assertIn("HARNESS LEAK", proc.stdout)
-        failed = [c["name"] for c in report["checks"] if not c["ok"]]
-        self.assertEqual(failed, ["bounded recorder recovered no record (no replayable input)"])
+        failed = [c["name"] for c in report["checks"] if c["ok"] is False]
+        self.assertEqual(failed, ["replay probe after each deadline found no replayable broadcast",
+                                  "bounded recorder recovered no record after key disclosure"])
+        # The probe catches the leak even without key disclosure.
+        proc, report = run_testbed("--scenario", "leak-replay", "--no-disclose")
+        self.assertEqual(proc.returncode, 1)
+        failed = [c["name"] for c in report["checks"] if c["ok"] is False]
+        self.assertEqual(failed, ["replay probe after each deadline found no replayable broadcast"])
 
     def test_separately_started_roles(self):
         """The multi-host entry points, exercised on loopback."""
@@ -195,7 +278,7 @@ class EndToEnd(unittest.TestCase):
         coord = f"127.0.0.1:{port}"
         with tempfile.TemporaryDirectory() as d:
             key = Path(d) / "k"
-            key.write_bytes(secrets.token_bytes(24))
+            key.write_bytes(secrets.token_bytes(48))  # one-use: one key per round
             py = [sys.executable, str(SCRIPT)]
             c = subprocess.Popen(py + ["coordinator", "--listen", coord, "--rounds", "2",
                                        "--disclose-key-file", str(key), "--wait", "60"],
