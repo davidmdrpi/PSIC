@@ -66,6 +66,28 @@ def keygen(directory: str | Path) -> dict[str, Path]:
     return paths
 
 
+def require_creds(path: str | Path | None, role: str) -> dict[str, bytes]:
+    """Load `role`'s credentials and insist on every link that role holds, at 32 bytes.
+
+    Honest roles must never fall back to unauthenticated parsing because a
+    credential is missing; that path is reserved for recorders.
+    """
+    if path is None:
+        raise ValueError(f"{role}: a credentials file is required")
+    data = json.loads(Path(path).read_text())
+    if data.get("role") != role:
+        raise ValueError(f"{path} holds credentials for {data.get('role')!r}, not {role!r}")
+    keys = {link: bytes.fromhex(k) for link, k in data.get("keys", {}).items()}
+    needed = {link for link, holders in LINKS.items() if role in holders}
+    missing = sorted(needed - set(keys))
+    if missing:
+        raise ValueError(f"{role}: credentials file lacks {missing}")
+    short = sorted(link for link in needed if len(keys[link]) != 32)
+    if short:
+        raise ValueError(f"{role}: credentials {short} are not 32-byte keys")
+    return {link: keys[link] for link in needed}
+
+
 def load_creds(path: str | Path | None) -> dict[str, bytes]:
     if path is None:
         return {}
@@ -93,8 +115,10 @@ def verify(key: bytes | None, context: str, fields: dict, claimed: str | None) -
     return hmac.compare_digest(tag(key, context, fields), claimed)
 
 
-SEED_FIELDS = ("profile", "round", "seed")
-CT_FIELDS = ("profile", "round", "seed", "ciphertext")  # "seed" is the seed's SHA-256
+# The sampling-key slot (and provisioning epoch) the round uses is bound into
+# both tags, so a receiver that committed under another slot fails closed.
+SEED_FIELDS = ("profile", "round", "seed", "key_slot", "key_epoch")
+CT_FIELDS = ("profile", "round", "seed", "ciphertext", "key_slot", "key_epoch")  # "seed": its SHA-256
 
 
 def seal(msg: dict, key: bytes, context: str, fields: tuple[str, ...]) -> dict:

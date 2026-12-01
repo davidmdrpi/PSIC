@@ -202,15 +202,54 @@ class Authentication(unittest.TestCase):
     def test_seal_binds_every_field_and_direction(self):
         key = secrets.token_bytes(32)
         msg = {"type": "CIPHERTEXT", "profile": 2, "round": "ab" * 16, "seed": "cd" * 32,
-               "ciphertext": "ef" * 64}
+               "ciphertext": "ef" * 64, "key_slot": 7, "key_epoch": "0"}
         sealed = net.seal(msg, key, "ciphertext alice->bob", net.CT_FIELDS)
         self.assertTrue(net.opens(sealed, key, "ciphertext alice->bob", net.CT_FIELDS))
+        self.assertIn("key_slot", net.CT_FIELDS)
+        self.assertIn("key_slot", net.SEED_FIELDS)
         for f in net.CT_FIELDS:
-            altered = dict(sealed, **{f: sealed[f] + 1 if f == "profile" else "00" + sealed[f][2:]})
+            v = sealed[f]
+            altered = dict(sealed, **{f: v + 1 if isinstance(v, int) else ("1" if f == "key_epoch" else "00" + v[2:])})
             self.assertFalse(net.opens(altered, key, "ciphertext alice->bob", net.CT_FIELDS), f)
         self.assertFalse(net.opens(sealed, key, "ciphertext bob->alice", net.CT_FIELDS))
         self.assertFalse(net.opens(sealed, secrets.token_bytes(32), "ciphertext alice->bob", net.CT_FIELDS))
         self.assertFalse(net.opens(dict(sealed, tag=None), key, "ciphertext alice->bob", net.CT_FIELDS))
+
+    def test_required_credentials(self):
+        with tempfile.TemporaryDirectory() as d:
+            paths = net.keygen(d)
+            self.assertEqual(set(net.require_creds(paths["bob"], "bob")), {"broadcast", "beacon-bob", "alice-bob"})
+            with self.assertRaises(ValueError):
+                net.require_creds(paths["alice"], "bob")  # another role's file
+            data = json.loads(Path(paths["bob"]).read_text())
+            del data["keys"]["broadcast"]
+            Path(d, "nobcast.json").write_text(json.dumps(data))
+            with self.assertRaises(ValueError) as cm:
+                net.require_creds(Path(d, "nobcast.json"), "bob")
+            self.assertIn("broadcast", str(cm.exception))
+            data["keys"]["broadcast"] = "00" * 16  # 16 bytes
+            Path(d, "short.json").write_text(json.dumps(data))
+            with self.assertRaises(ValueError):
+                net.require_creds(Path(d, "short.json"), "bob")
+            # An honest participant with a credential gap refuses to start.
+            proc = subprocess.run([sys.executable, str(SCRIPT), "participant", "--role", "bob",
+                                   "--coordinator", "127.0.0.1:9", "--creds", str(Path(d, "nobcast.json")),
+                                   "--key-file", "/dev/null", "--ledger", str(Path(d, "l"))],
+                                  capture_output=True, text=True, timeout=60)
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("lacks ['broadcast']", proc.stderr)
+
+    def test_honest_storage_requires_broadcast_key(self):
+        r, w = os.pipe()
+        proc = subprocess.run([sys.executable, str(SCRIPT), "_storage", "--ready-fd", str(w), "--strategy", "honest",
+                               "--transport", "multicast", "--group", f"{tb.DEFAULT_GROUP}:47999",
+                               "--round", "00" * 16],
+                              input=json.dumps({"key": secrets.token_hex(24), "auth": None}).encode(),
+                              pass_fds=(w,), capture_output=True, timeout=60)
+        os.close(w)
+        os.close(r)
+        self.assertEqual(proc.returncode, 5)
+        self.assertIn(b"needs the broadcast credential", proc.stderr)
 
     def test_keygen_gives_each_role_only_its_keys(self):
         with tempfile.TemporaryDirectory() as d:
@@ -298,6 +337,23 @@ class KeyFiles(unittest.TestCase):
             again.close()
 
 
+class Journals(unittest.TestCase):
+    def test_duplicate_events_fail_the_gate(self):
+        reports = [{"results": {"bob": {"accepted": True}}, "alice_emissions": 1}]
+        def run(journals):
+            out = []
+            tb.journal_checks(reports, journals, lambda n, ok, d="": out.append((n, ok, d)))
+            return out
+        good = {"alice": [{"event": "emit", "round": "r1"}], "bob": [{"event": "accept", "round": "r1"}]}
+        self.assertTrue(all(ok for _, ok, _ in run(good)))
+        twice = {"alice": good["alice"], "bob": good["bob"] * 2}  # e.g. before and after a restart
+        result = run(twice)
+        self.assertFalse(result[0][1])
+        self.assertIn("DUPLICATES", result[0][2])
+        self.assertFalse(result[1][1])  # and the journal disagrees with the one reported acceptance
+        self.assertIsNone(run(None)[0][1])  # remote coordinator: untested, not passed
+
+
 class Framing(unittest.TestCase):
     """Final results for a long reuse run exceed one message; they are batched."""
 
@@ -371,7 +427,10 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual((report["key_mode"], report["transport"]), ("one-use", "multicast"))
         self.assertEqual([r["key_index"] for r in report["reports"]], [0, 1, 2])
         for r in report["reports"]:
-            self.assertEqual(r["results"]["bob"]["plaintext"], tb.RECORD.hex())
+            bob = r["results"]["bob"]
+            self.assertEqual((bob["accepted"], bob["record_ok"]), (True, True))
+            self.assertIsNone(bob["plaintext"])  # verdict only: no plaintext in telemetry by default
+            self.assertEqual(r["alice"]["key_slot"], r["key_index"])  # slot bound into the ciphertext
             self.assertEqual(r["commits"]["alice"]["carried_bytes"], tb.HONEST_CARRY_BYTES)
             self.assertLessEqual(r["commits"]["recorder-bounded"]["carried_bytes"], tb.STORAGE_CAP)
             self.assertEqual(r["seed_source"], "fresh")
@@ -383,7 +442,7 @@ class EndToEnd(unittest.TestCase):
 
     def test_tcp_transport(self):
         report = self.assert_passes("--rounds", "2", "--transport", "tcp")
-        self.assertTrue(all(r["results"]["bob"]["plaintext"] == tb.RECORD.hex() for r in report["reports"]))
+        self.assertTrue(all(r["results"]["bob"]["record_ok"] for r in report["reports"]))
 
     def assert_disclosed_after_commits(self, report):
         ev = report["events"]
@@ -405,7 +464,7 @@ class EndToEnd(unittest.TestCase):
         self.assertTrue(discl and all(e["seq"] > last_commit for e in discl))
         for r in reuse["reports"]:
             self.assertEqual(r["key_index"], 0)
-            self.assertEqual(r["results"]["recorder-control"]["plaintext"], tb.RECORD.hex())
+            self.assertTrue(r["results"]["recorder-control"]["record_ok"])
             self.assertEqual(r["results"]["recorder-control"]["recovery"], "after the final commitment")
 
     def test_no_disclosure_is_reported_untested(self):
@@ -425,7 +484,7 @@ class EndToEnd(unittest.TestCase):
 
     def test_fault_scenarios_fail_closed(self):
         for scenario in ("early-seed", "wrong-round-seed", "double-seed", "truncate", "bob-loss",
-                         "replay", "restart-alice", "replay-frame", "overflow"):
+                         "replay", "restart-alice", "replay-frame", "overflow", "slot-mismatch"):
             for transport in ("multicast", "tcp"):
                 with self.subTest(scenario=scenario, transport=transport):
                     self.assert_passes("--scenario", scenario, "--transport", transport)
@@ -477,7 +536,7 @@ class EndToEnd(unittest.TestCase):
             for n in ("alice", "bob"):
                 self.assertEqual(r["commits"][n]["reason"], "one-use key slot duplicates another slot")
             self.assertIsNone(r["alice"])
-            self.assertIsNone(r["results"]["bob"]["plaintext"])
+            self.assertFalse(r["results"]["bob"]["accepted"])
 
     def test_separately_started_roles(self):
         """The multi-host entry points with per-role credentials, exercised on loopback."""
@@ -525,6 +584,12 @@ class EndToEnd(unittest.TestCase):
         self.assertGreater(summary["aborted"], 0)
         self.assertGreater(summary["kills"], 0)
         self.assertLessEqual(summary["honest_protocol_state_bytes"]["reorder_buffer_peak"], 17 * net.DG_PAYLOAD)
+        names = {c["name"]: c for c in report["checks"]}
+        control = names["full-recording control reconstructed the record in every eligible round"]
+        self.assertTrue(control["ok"])
+        self.assertRegex(control["detail"], r"^[1-9]\d*/[1-9]\d* eligible")
+        self.assertTrue(names["journaled events: no round has two emissions or two acceptances (across restarts)"]["ok"])
+        self.assertTrue(any(r.get("open_slots") for r in report["reports"]))  # slot faults were exercised
 
 
 @unittest.skipUnless(hasattr(os, "geteuid") and os.geteuid() == 0 and shutil.which("ip"),
@@ -537,8 +602,18 @@ class NamespaceLab(unittest.TestCase):
                                   timeout=300, env=dict(os.environ, PSIC_NETNS_JSON=str(out)))
             self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
             report = json.loads(out.read_text())
-        self.assertTrue(all(r["results"]["bob"]["plaintext"] == tb.RECORD.hex() for r in report["reports"]))
+        self.assertTrue(all(r["results"]["bob"]["record_ok"] for r in report["reports"]))
         self.assertIn("alice 10.77.0.3, bob 10.77.0.4", proc.stdout)
+
+    def test_concurrent_runs_do_not_collide(self):
+        procs = [subprocess.Popen(["bash", str(HERE / "netns_lab.sh"), "1"], stdout=subprocess.PIPE,
+                                  stderr=subprocess.STDOUT, text=True) for _ in range(2)]
+        outs = [p.communicate(timeout=300)[0] for p in procs]
+        self.assertEqual([p.returncode for p in procs], [0, 0], outs)
+        runs = {line.split()[1] for o in outs for line in o.splitlines() if line.startswith("run ")}
+        self.assertEqual(len(runs), 2)
+        listed = subprocess.run(["ip", "netns", "list"], capture_output=True, text=True).stdout
+        self.assertFalse([r for r in runs if f"psic-{r}-" in listed])  # each cleaned up only its own
 
 if __name__ == "__main__":
     unittest.main()
