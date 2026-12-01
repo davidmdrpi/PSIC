@@ -89,7 +89,13 @@ the hybrid is IND-CCA if any one leg is. A reasonable default is
 bandwidth allows. Adding a traditional ECDH leg only helps against
 classical attackers.
 
-## 5. The spectral-flatness heuristic, stated carefully
+## 5. Symmetric layer
+
+AES-256 or SHAKE256 with doubled security margins (Grover). Use
+Wegman–Carter or polynomial MACs keyed from one-time material where it is
+available, which makes authentication information-theoretic.
+
+## 6. The spectral-flatness heuristic, stated carefully
 
 `Walsh.bent_flat` and `Walsh.parity_spike` illustrate that a large Fourier
 coefficient is what Fourier methods find. As a **design heuristic**, prefer
