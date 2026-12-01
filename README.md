@@ -122,9 +122,11 @@ trust.
   min-entropy `≥ N − s − log₂(1/δ)` except with probability `δ`), and BSM
   security `≤ 2(ε + δ)` from **any** strong extractor for flat sources. The
   key is secret during the broadcast; the seed is public and chosen after
-  it. The short-key extractor itself is open: see
-  [`docs/KEY_EXPANSION.md`](docs/KEY_EXPANSION.md), which also explains why
-  the Fourier method cannot certify a key shorter than the output.
+  it. The stratified construction instantiates this reduction in
+  `StratifiedKey.stratified_bsm`, and `KeyReuse.stratified_reuse` extends it
+  to fresh broadcasts. [`docs/KEY_EXPANSION.md`](docs/KEY_EXPANSION.md)
+  explains why the Fourier method alone cannot certify a key shorter than
+  the output.
 * `LeftoverHash` (**leftover hash lemma**): for any two-universal family
   and any nonnegative weights `q` (sub-probability masses allowed),
   `Σ_z Σ_v (q_z(v) − a/L)² ≤ |Z| Σ q²` (`lhl_sq`), its L1 form
