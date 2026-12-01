@@ -1,21 +1,27 @@
 """Tests for the two-receiver PSIC testbed (scripts/psic_testbed.py).
 
 Unit tests check the byte algorithm against the reference implementation and
-the published vectors, the key-independence of receiver feedback, and the pad
-ledger. End-to-end tests run every role as a separate process over TCP.
+the published vectors, the key-independence of receiver feedback, message and
+datagram authentication, and the pad ledger. End-to-end tests run every role
+as a separate process over UDP multicast and TCP, including a short
+adversarial soak, and (as root, with iproute2) across network namespaces.
 """
 
 import io
 import json
+import os
 import random
 import secrets
+import shutil
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 
+import psic_net as net
 import psic_testbed as tb
 from stratified_extractor import PAD_512, extract_pad, sample_blocks
 
@@ -96,33 +102,126 @@ class Feedback(unittest.TestCase):
 
     def test_truncation_and_corruption_are_key_independent(self):
         key_a, key_b = tb.vector_key(), secrets.token_bytes(24)
-        frame = tb.build_frame(tb.vector_round_id(2), tb.vector_payload(2))
+        auth = secrets.token_bytes(32)
+        frame = tb.build_frame(tb.vector_round_id(2), tb.vector_payload(2), auth)
         first_a = tb.block_offsets(key_a)[0][0]
         cuts = [0, 5, tb.HEADER.size, tb.HEADER.size + first_a + 3, tb.HEADER.size + 60_000,
                 tb.HEADER.size + tb.BROADCAST_BYTES, tb.FRAME_BYTES - 1]
 
-        def outcomes(data):
-            return {(o.status, o.carry)
-                    for o in (tb.storage_phase(reader(data), 4096, "honest", k) for k in (key_a, key_b))} | \
-                {(o.status, o.carry) for o in (tb.storage_phase(reader(data), 4096, s, None, key_b)
-                                               for s in ("guess", "full"))}
+        def honest(data):
+            return {(o.status, o.carry) for o in
+                    (tb.storage_phase(reader(data), 4096, "honest", k, auth_key=auth) for k in (key_a, key_b))}
 
+        def everyone(data):
+            return honest(data) | {(o.status, o.carry) for o in
+                                   (tb.storage_phase(reader(data), 4096, s, None, key_b) for s in ("guess", "full"))}
+
+        self.assertEqual({st for st, _ in honest(frame)}, {"complete"})
         for cut in cuts:
             with self.subTest(cut=cut):
-                self.assertEqual(outcomes(frame[:cut]), {("incomplete", b"")})
+                self.assertEqual(everyone(frame[:cut]), {("incomplete", b"")})
         inside = tb.HEADER.size + first_a + 10  # inside one of key_a's selected blocks
         outside = tb.HEADER.size + tb.BROADCAST_BYTES - 1  # past every 512-profile block
-        for pos in (inside, outside, 0, 8, tb.FRAME_BYTES - 1):
+        for pos in (inside, outside, 0, 8, tb.FRAME_PREFIX_BYTES - 1, tb.FRAME_BYTES - 1):
             with self.subTest(flip=pos):
                 bad = bytearray(frame)
                 bad[pos] ^= 1
-                self.assertEqual(outcomes(bytes(bad)), {("corrupt", b"")})
-        self.assertEqual(outcomes(frame + b"\0"), {("corrupt", b"")})
+                self.assertEqual(honest(bytes(bad)), {("corrupt", b"")})
+        self.assertEqual(honest(frame + b"\0"), {("corrupt", b"")})
+        # A frame authenticated under another key is rejected.
+        forged = tb.build_frame(tb.vector_round_id(2), tb.vector_payload(2), secrets.token_bytes(32))
+        self.assertEqual(honest(forged), {("corrupt", b"")})
 
     def test_drop_after_is_incomplete(self):
         frame = tb.build_frame(tb.vector_round_id(0), tb.vector_payload(0))
         out = tb.storage_phase(reader(frame), 4096, "honest", tb.vector_key(), drop_after=tb.FRAME_BYTES - 1)
         self.assertEqual(out.status, "incomplete")
+
+
+class Datagrams(unittest.TestCase):
+    """Multicast reception: authentication, reordering, gaps; status is key-independent."""
+
+    def setUp(self):
+        self.auth, self.rid = secrets.token_bytes(32), tb.vector_round_id(0)
+        self.payload = tb.vector_payload(0)
+        self.dgrams = net.make_datagrams(tb.PROFILE_ID, self.rid, self.payload, self.auth)
+        self.ref = sample_blocks(tb.vector_key(), lambda o, n: self.payload[o : o + n], profile=PAD_512)
+
+    def receive(self, dgrams, key=None, auth="default", **kw):
+        it = iter(dgrams)
+        auth = self.auth if auth == "default" else auth
+        return tb.datagram_storage_phase(lambda timeout: next(it, None), self.rid, "honest",
+                                         key or tb.vector_key(), auth_key=auth, window=0.2, idle=0.05, **kw)
+
+    def test_in_order_reordered_and_duplicated(self):
+        self.assertEqual(len(self.dgrams), tb.DATAGRAMS)
+        rng = random.Random(3)
+        shuffled = list(self.dgrams)
+        for i in range(0, len(shuffled) - 4, 4):  # local reordering within the window
+            block = shuffled[i : i + 4]
+            rng.shuffle(block)
+            shuffled[i : i + 4] = block
+        for order in (self.dgrams, shuffled, [d for d in self.dgrams for _ in (0, 1)]):
+            out = self.receive(order)
+            self.assertEqual(out.status, "complete")
+            self.assertEqual(tb.parse_carry(out.carry).data, self.ref)
+
+    def test_bad_tags_foreign_rounds_and_gaps(self):
+        tampered = list(self.dgrams)
+        bad = bytearray(tampered[7])
+        bad[50] ^= 1
+        tampered[7] = bytes(bad)
+        out = self.receive(tampered)
+        self.assertEqual((out.status, out.stats["bad_tag"]), ("incomplete", 1))
+        other = net.make_datagrams(tb.PROFILE_ID, secrets.token_bytes(16), self.payload, self.auth)
+        out = self.receive(other[:5] + self.dgrams)
+        self.assertEqual((out.status, out.stats["foreign"]), ("complete", 5))
+        forged = net.make_datagrams(tb.PROFILE_ID, self.rid, self.payload, secrets.token_bytes(32))
+        self.assertEqual(self.receive(forged).status, "incomplete")
+        gap = self.dgrams[:3] + self.dgrams[4:]  # datagram 3 never arrives
+        out = self.receive(gap, reorder_window=16)
+        self.assertEqual((out.status, out.stats["gap_abort"]), ("incomplete", 1))
+        self.assertLessEqual(out.stats["reorder_peak_bytes"], 17 * net.DG_PAYLOAD)
+
+    def test_status_is_key_independent(self):
+        cases = [self.dgrams[:50], self.dgrams[:3] + self.dgrams[4:], self.dgrams[:-1]]
+        for dgrams in cases:
+            statuses = {(o.status, o.carry) for o in
+                        (self.receive(dgrams, key=k) for k in (tb.vector_key(), secrets.token_bytes(24)))}
+            self.assertEqual(statuses, {("incomplete", b"")})
+
+    def test_equivocation(self):
+        other = net.make_datagrams(tb.PROFILE_ID, self.rid, bytes(len(self.payload)), self.auth)
+        mixed = self.dgrams[:2] + [self.dgrams[3], other[3]] + [self.dgrams[2]] + self.dgrams[4:]
+        self.assertEqual(self.receive(mixed).status, "corrupt")
+
+
+class Authentication(unittest.TestCase):
+    def test_seal_binds_every_field_and_direction(self):
+        key = secrets.token_bytes(32)
+        msg = {"type": "CIPHERTEXT", "profile": 2, "round": "ab" * 16, "seed": "cd" * 32,
+               "ciphertext": "ef" * 64}
+        sealed = net.seal(msg, key, "ciphertext alice->bob", net.CT_FIELDS)
+        self.assertTrue(net.opens(sealed, key, "ciphertext alice->bob", net.CT_FIELDS))
+        for f in net.CT_FIELDS:
+            altered = dict(sealed, **{f: sealed[f] + 1 if f == "profile" else "00" + sealed[f][2:]})
+            self.assertFalse(net.opens(altered, key, "ciphertext alice->bob", net.CT_FIELDS), f)
+        self.assertFalse(net.opens(sealed, key, "ciphertext bob->alice", net.CT_FIELDS))
+        self.assertFalse(net.opens(sealed, secrets.token_bytes(32), "ciphertext alice->bob", net.CT_FIELDS))
+        self.assertFalse(net.opens(dict(sealed, tag=None), key, "ciphertext alice->bob", net.CT_FIELDS))
+
+    def test_keygen_gives_each_role_only_its_keys(self):
+        with tempfile.TemporaryDirectory() as d:
+            paths = net.keygen(d)
+            held = {role: set(net.load_creds(p)) for role, p in paths.items()}
+            self.assertEqual(held, {"broadcaster": {"broadcast"},
+                                    "coordinator": {"beacon-alice", "beacon-bob"},
+                                    "alice": {"broadcast", "beacon-alice", "alice-bob"},
+                                    "bob": {"broadcast", "beacon-bob", "alice-bob"}})
+            for p in paths.values():
+                self.assertEqual(stat.S_IMODE(os.stat(p).st_mode), 0o600)
+            # The coordinator relays the ciphertext but cannot forge one.
+            self.assertNotIn("alice-bob", held["coordinator"])
 
 
 class LedgerTests(unittest.TestCase):
@@ -200,7 +299,7 @@ class EndToEnd(unittest.TestCase):
 
     def test_live_rounds(self):
         report = self.assert_passes("--rounds", "3")
-        self.assertEqual(report["key_mode"], "one-use")
+        self.assertEqual((report["key_mode"], report["transport"]), ("one-use", "multicast"))
         self.assertEqual([r["key_index"] for r in report["reports"]], [0, 1, 2])
         for r in report["reports"]:
             self.assertEqual(r["results"]["bob"]["plaintext"], tb.RECORD.hex())
@@ -212,6 +311,10 @@ class EndToEnd(unittest.TestCase):
             self.assertNotIn("broadcast", r["alice"])  # the digest never goes on the wire
             self.assertEqual(r["broadcaster_retained_bytes"], 0)
         self.assertEqual(len({r["broadcast"] for r in report["reports"]}), 3)
+
+    def test_tcp_transport(self):
+        report = self.assert_passes("--rounds", "2", "--transport", "tcp")
+        self.assertTrue(all(r["results"]["bob"]["plaintext"] == tb.RECORD.hex() for r in report["reports"]))
 
     def assert_disclosed_after_commits(self, report):
         ev = report["events"]
@@ -254,8 +357,9 @@ class EndToEnd(unittest.TestCase):
     def test_fault_scenarios_fail_closed(self):
         for scenario in ("early-seed", "wrong-round-seed", "double-seed", "truncate", "bob-loss",
                          "replay", "restart-alice", "replay-frame", "overflow"):
-            with self.subTest(scenario=scenario):
-                self.assert_passes("--scenario", scenario)
+            for transport in ("multicast", "tcp"):
+                with self.subTest(scenario=scenario, transport=transport):
+                    self.assert_passes("--scenario", scenario, "--transport", transport)
 
     def test_harness_leak_is_caught(self):
         proc, report = run_testbed("--scenario", "leak-replay")
@@ -271,23 +375,26 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(failed, ["replay probe after each deadline found no replayable broadcast"])
 
     def test_separately_started_roles(self):
-        """The multi-host entry points, exercised on loopback."""
+        """The multi-host entry points with per-role credentials, exercised on loopback."""
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))
             port = s.getsockname()[1]
         coord = f"127.0.0.1:{port}"
+        group = f"{tb.DEFAULT_GROUP}:{random.randrange(41000, 49000)}"
         with tempfile.TemporaryDirectory() as d:
-            key = Path(d) / "k"
-            key.write_bytes(secrets.token_bytes(48))  # one-use: one key per round
             py = [sys.executable, str(SCRIPT)]
-            c = subprocess.Popen(py + ["coordinator", "--listen", coord, "--rounds", "2",
-                                       "--disclose-key-file", str(key), "--wait", "60"],
+            subprocess.run(py + ["keygen", "--out", d, "--keys", "2"], check=True, capture_output=True)
+            keys = str(Path(d) / "sampling.keys")
+            c = subprocess.Popen(py + ["coordinator", "--listen", coord, "--rounds", "2", "--group", group,
+                                       "--creds", str(Path(d) / "creds-coordinator.json"),
+                                       "--disclose-key-file", keys, "--wait", "60"],
                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-            roles = [py + ["broadcaster", "--coordinator", coord, "--bind", "127.0.0.1",
-                           "--advertise", "127.0.0.1"]]
+            roles = [py + ["broadcaster", "--coordinator", coord, "--creds",
+                           str(Path(d) / "creds-broadcaster.json")]]
             for name in ("alice", "bob"):
                 roles.append(py + ["participant", "--role", name, "--coordinator", coord,
-                                   "--key-file", str(key), "--ledger", str(Path(d) / name)])
+                                   "--creds", str(Path(d) / f"creds-{name}.json"),
+                                   "--key-file", keys, "--ledger", str(Path(d) / name)])
             roles.append(py + ["participant", "--role", "recorder", "--name", "recorder-bounded",
                                "--coordinator", coord])
             roles.append(py + ["participant", "--role", "recorder", "--name", "recorder-control",
@@ -299,6 +406,34 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(c.returncode, 0, out + err)
         self.assertIn("Bob recovered the fixed record in every round  (2/2 rounds)", out)
 
+    def test_short_soak(self):
+        with tempfile.TemporaryDirectory() as d:
+            out = Path(d) / "soak.json"
+            proc = subprocess.run([sys.executable, str(SCRIPT), "soak", "--rounds", "60", "--fault-rate", "0.8",
+                                   "--kill-rate", "0.15", "--fault-seed", "7", "--json", str(out)],
+                                  capture_output=True, text=True, timeout=600)
+            report = json.loads(out.read_text())
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        summary = report["summary"]
+        self.assertFalse([c for c in report["checks"] if c["ok"] is False])
+        self.assertGreater(summary["delivered"], 0)
+        self.assertGreater(summary["aborted"], 0)
+        self.assertGreater(summary["kills"], 0)
+        self.assertLessEqual(summary["honest_protocol_state_bytes"]["reorder_buffer_peak"], 17 * net.DG_PAYLOAD)
+
+
+@unittest.skipUnless(hasattr(os, "geteuid") and os.geteuid() == 0 and shutil.which("ip"),
+                     "needs root and iproute2 (network namespaces)")
+class NamespaceLab(unittest.TestCase):
+    def test_roles_on_separate_network_stacks(self):
+        with tempfile.TemporaryDirectory() as d:
+            out = Path(d) / "netns.json"
+            proc = subprocess.run(["bash", str(HERE / "netns_lab.sh"), "2"], capture_output=True, text=True,
+                                  timeout=300, env=dict(os.environ, PSIC_NETNS_JSON=str(out)))
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            report = json.loads(out.read_text())
+        self.assertTrue(all(r["results"]["bob"]["plaintext"] == tb.RECORD.hex() for r in report["reports"]))
+        self.assertIn("alice 10.77.0.3, bob 10.77.0.4", proc.stdout)
 
 if __name__ == "__main__":
     unittest.main()
