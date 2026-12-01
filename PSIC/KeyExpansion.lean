@@ -9,13 +9,13 @@ import Mathlib.Tactic.FieldSimp
 than `ℓ`. The honest parties read only a few positions of the broadcast,
 chosen by the secret key, and stretch them with an extractor.
 
-**Why the Fourier route cannot do this** (see `docs/KEY_EXPANSION.md`). To
-show an `ℓ`-bit pad is uniform, L2 / XOR-lemma arguments bound all `2^ℓ`
-output parities. An adversary can store the `ℓ` pad bits of one fixed key,
-which forces `E bias² ≥ 2^{-|key|}` on every parity. The method therefore
-certifies security only when `|key| ≳ 2ℓ`. That is a limit of
-the proof technique, not of the schemes. Key expansion needs the
-min-entropy framework, which this file starts.
+**Why the Fourier route alone cannot do this** (see `docs/KEY_EXPANSION.md`).
+The L2 / XOR-lemma bound is `½ (Σ_{S≠0} E b_S²)^{1/2}`. If the pad of one
+fixed key can be computed during storage, an adversary storing it forces
+`E b_S² ≥ 2^{-|key|}` for every `S`, so certifying error `2^{-t}` needs
+`|key| ≳ ℓ + 2t`. That is a limit of the proof technique. A public seed
+chosen after storage escapes it. See `PSIC.StratifiedKey` for a mechanized
+construction with a 200-bit key and a 256-bit pad.
 
 ## This file
 

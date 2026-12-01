@@ -149,8 +149,10 @@ scheme before all four items are in hand, that will be labelled as a
   `10^6` bits. Check each parameter set with `scripts/bsm_params.py`, because
   small `N` fails: one stored bit always gets `1/C(N,k)`. Multi-bit messages
   are proved with independent keys per bit (`PSIC/BoundedStorageMulti.lean`,
-  advantage `≤ ℓ · 2^{-t}`). That key is longer than the message, so it
-  is not yet a substitute for a short-key cipher. Key expansion via a local
-  extractor (Vadhan 2004) is not yet proved.
+  advantage `≤ ℓ · 2^{-t}`). That key is longer than the message. **Key
+  expansion** is proved for one construction (`PSIC/StratifiedKey.lean`):
+  a 200-bit key and a late public seed give a 256-bit pad, with advantage
+  `≤ 2^{-128}` against 50,000 stored bits of a million-bit broadcast. It
+  covers one use only.
 * **Symmetric layer:** AES-256 or SHAKE256 with doubled security margins
   (Grover), plus Wegman–Carter MACs where a one-time key is available.

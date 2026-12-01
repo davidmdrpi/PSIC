@@ -133,6 +133,16 @@ trust.
   `KeyExpansion.Extracts` form (`lhl_extracts`). Two-universal families
   proved: all linear maps (`linear_universal`) and **Toeplitz matrices**
   (`toeplitz_universal`, exact collision count `|Z|/2^ℓ`).
+* `StratifiedKey.stratified_bsm` (**key expansion, mechanized**): the
+  construction of draft PR #2. A 200-bit secret picks one 768-bit block in
+  each of 40 rows of a million-bit broadcast, and a 30,975-bit public seed,
+  drawn after storage, Toeplitz-hashes the 30,720 sampled bits to a
+  256-bit pad. Against any adversary storing at most 50,000 bits, every
+  pair of 256-bit messages has advantage `≤ 2^{-128}`. The general
+  sampler argument (`BlockSampler`) covers heavy-block counting via a
+  prefix tree, the selection bound via AM–GM, the light-atom bound for
+  dependent blocks, and the composition with the leftover hash lemma
+  (`ext_extracts`). One use, classical storage game.
 * `Walsh.bent_flat` and `Walsh.parity_spike`: small Fourier spectra,
   checked by the kernel, showing the difference between a linear function
   (one spike that Fourier methods find) and a bent function (flat).
@@ -204,10 +214,12 @@ adversary that has proved RH and solved the dihedral HSP.
    seeded extractor producing many bits (Vadhan 2004). **Started:** the
    leakage lemma and the reduction from BSM to any strong extractor are
    proved (`KeyExpansion`), and so is the leftover hash lemma with
-   Toeplitz universality (`LeftoverHash`, milestone M4). M1–M3 (min-entropy
-   sources, averaging samplers, the sampling lemma) are in
-   [`docs/KEY_EXPANSION.md`](docs/KEY_EXPANSION.md). Key expansion is not
-   claimed until a short-key extractor is proved to satisfy `Extracts`.
+   Toeplitz universality (`LeftoverHash`). **Key expansion is now proved**
+   for draft PR #2's stratified block sampler (`StratifiedKey`): 200
+   secret bits protect a 256-bit message at 5% storage with advantage
+   `≤ 2^{-128}`, for one use. Open: reuse across broadcasts, longer
+   pads per key, and the general averaging-sampler route in
+   [`docs/KEY_EXPANSION.md`](docs/KEY_EXPANSION.md).
 3. Merkle puzzles and the Barak–Mahmoody quadratic-gap optimality result
    in the random-oracle model.
 4. Information-theoretic MACs (Wegman–Carter) with universal hashing.

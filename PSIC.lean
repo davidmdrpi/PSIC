@@ -16,3 +16,5 @@ import PSIC.BoundedStorageBridge
 import PSIC.BoundedStorageMulti
 import PSIC.KeyExpansion
 import PSIC.LeftoverHash
+import PSIC.BlockSampler
+import PSIC.StratifiedKey

@@ -14,27 +14,34 @@ secure against an adversary who stores `s < N` bits of an `N`-bit broadcast
 | BSM security from **any** strong extractor for flat sources | Proved | `KeyExpansion.bsm_of_extractor`, `bsm_of_extractor_params` |
 | Leftover hash lemma (collision, L1, flat-source and `Extracts` forms) | Proved | `LeftoverHash.lhl_sq`, `lhl_l1`, `lhl_flat`, `lhl_extracts` |
 | Two-universality of linear maps and of Toeplitz matrices | Proved | `LeftoverHash.linear_universal`, `toeplitz_universal` |
-| A short-key locally computable extractor | **Open**: M1–M3 below. A candidate with a written proof is in draft PR #2 | — |
+| Block sampler: prefix-tree count, heavy blocks (step 1), selection bound with AM–GM (step 2), light-atom bound (step 3) | Proved, general parameters | `BlockSampler.card_many_heavy`, `frac_bad_keys`, `card_two_light` |
+| Sample-then-hash is a strong extractor (composition with the LHL) | Proved, general parameters | `BlockSampler.ext_extracts` |
+| **Key expansion: 200 secret bits → 256-bit pad** (draft PR #2's construction) | **Proved** (one use, classical storage game) | `StratifiedKey.stratified_extracts`, `stratified_bsm` |
 
-## Why the existing Fourier method cannot reach it
+## Why the Fourier method alone does not reach it
 
-Every bound so far controls the pad through its Fourier coefficients. For
-an `ℓ`-bit pad, the L2 form of the XOR lemma bounds the statistical distance
-by `½ · (2^ℓ Σ_{S≠∅} E bias_S²)^{1/2}`, which involves all `2^ℓ − 1` output
-parities. The adversary can always store the `ℓ` pad bits produced by
-**one fixed key** `κ₀`, which costs only `ℓ` bits of storage. Every parity
-`S` is then fully biased when `κ = κ₀`, so `E_κ bias_S² ≥ 2^{-|κ|}` for
-**every** `S ≠ ∅`. The L2 bound is then at least
-`½ (2^ℓ (2^ℓ − 1) 2^{-|κ|})^{1/2}`. So the method can certify statistical
-distance `≤ 2^{-t}` only when `|κ| ≳ 2ℓ + 2t`, i.e. when the key is longer
-than the output.
+*(Corrected after review: an earlier version counted a factor `2^ℓ` twice.)*
+
+Normalize parity biases as `b_S = E[(-1)^{⟨S,Y⟩}]` and put `L = 2^ℓ`.
+Parseval gives `Σ_y (p_y − 1/L)² = L^{-1} Σ_{S≠0} b_S²`, and Cauchy–Schwarz
+cancels that `L^{-1}` when converting to total variation. After averaging
+over the disclosed view, the L2 / XOR-lemma bound is
+`½ (Σ_{S≠0} E b_S²)^{1/2}`.
+
+Suppose the whole pad for a fixed key `κ₀` can be computed during storage
+(true when no fresh seed arrives later). The adversary can then store
+those `ℓ` bits, which makes every parity fully biased when `κ = κ₀`. So
+`E b_S² ≥ 2^{-|κ|}` for every `S ≠ 0`, and the bound is at least
+`½ ((2^ℓ − 1) 2^{-|κ|})^{1/2}`. Certifying error `2^{-t}` this way requires
+`|κ| ≥ log₂(2^ℓ − 1) + 2t − 2 ≈ ℓ + 2t − 2`: the key must be longer than the
+output.
 
 This is a limit of the proof technique, not of the schemes. The real
-advantage of that fixed-key adversary is only about `2^{-|κ|}`. The same
-barrier applies to any construction whose security argument averages
-squared biases over a secret seed. That includes leftover-hash-lemma
-extractors with the seed counted as key. The way around it is the
-min-entropy (L1) framework.
+advantage of that adversary is only about `2^{-|κ|}`. It also does not
+apply when an independent public seed arrives **after** storage, as in
+draft PR #2. That is why the sample-then-hash construction can expand the
+key: its proof uses min-entropy counting for the sample and the leftover
+hash lemma only for the late-seeded hash.
 
 ## The target construction (Vadhan 2004, "sample then extract")
 
@@ -68,7 +75,9 @@ If `(κ, z) ↦ Ext(R|_{T(κ)}, z)` satisfies `Extracts τ ε` for
   of Toeplitz matrices. What remains is to compose M3 and M4 into `Extracts`
   for a local scheme.
 
-Only M2 with a short-seed sampler gives real expansion. With uniform
+**Update:** draft PR #2 avoids M2 and M3 with a stratified sampler (one block per row) and a direct counting argument. It is now mechanized in `PSIC/BlockSampler.lean` and `PSIC/StratifiedKey.lean`. The remaining notes describe the general route.
+
+Only M2 with a short-seed sampler gives real expansion in general. With uniform
 `t`-subsets, M1–M4 give a correct multi-bit scheme with a public seed
 whose secret key is `t log N` bits. That is still not shorter than the
 output.
@@ -77,5 +86,5 @@ output.
 
 Dziembowski–Maurer (2004): the key is `k` positions `s₁, …, s_k`, and the
 `n`-bit pad is `Y_i = ⊕_j R[s_j + i]`. Their proof is combinatorial (block
-min-entropy), not Fourier. For the reason above, the XOR-lemma route cannot
-prove it with `n` larger than about `|key|/2`.
+min-entropy), not Fourier. With no late seed, the XOR-lemma route cannot
+prove it with `n` larger than about `|key| − 2t`.
