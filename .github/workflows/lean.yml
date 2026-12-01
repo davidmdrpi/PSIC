@@ -14,3 +14,5 @@ jobs:
         run: python3 scripts/stratified_extractor.py
       - name: Check byte layouts and Toeplitz pads
         run: python3 scripts/test_stratified_extractor.py
+      - name: Check finite quantum storage bounds
+        run: python3 scripts/quantum_storage_bounds.py

@@ -20,6 +20,8 @@ secure against an adversary who stores `s < N` bits of an `N`-bit broadcast
 | **Key expansion: 192 secret bits → 512-bit pad** | **Proved**: 320 bits of net expansion in one use, advantage `≤ 2^-128` at 5% classical storage | `StratifiedKey512.stratified_bsm` |
 | **Bounded key reuse:** the same key over `T` fresh broadcasts with late public seeds, adaptive storage, key disclosed at the end | **Proved**: advantage `≤ T · 2^{-128}` for both profiles; general `2T(ε + |σ|τ/2^N)` from `ExtractsQ` | `KeyReuse.stratified_reuse`, `StratifiedKey512.stratified_reuse`, `KeyReuse.reuse_advantage_le` |
 
+For quantum storage, see the [one-use finite bounds and smoothing analysis](QUANTUM_STORAGE.md). The Lean reuse theorems above concern classical storage.
+
 ## Why the Fourier method alone does not reach it
 
 *(Corrected after review: an earlier version counted a factor `2^ℓ` twice.)*
