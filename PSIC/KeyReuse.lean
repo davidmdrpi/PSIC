@@ -441,21 +441,20 @@ end Game
 
 /-! ## The stratified extractor: `T · 2^{-128}` -/
 
-/-- **Key reuse for the 200-bit stratified key.** With memory of at most
-`2^50000` states carried between rounds (plus the public transcript), fresh
-million-bit broadcasts and fresh public seeds each round, adaptive storage,
-and the key disclosed at the end, any two sequences of `T` 256-bit messages
-are distinguished with advantage at most `T · 2^{-128}`. -/
-theorem stratified_reuse {σ : Type*} [Fintype σ] [DecidableEq σ]
+/-- Concrete reuse budget for a million broadcast bits, 50,000 bits of storage,
+and extractor error `2^-130` on flat sources of size at least `2^949870`. -/
+theorem reuse_at_five_percent {σ : Type*} [Fintype σ] [DecidableEq σ]
+    (Ext : κ → Z → Str 1000000 → (Fin ℓ → Bool))
+    (hExt : ExtractsQ Ext (2 ^ 949870) (1 / 2 ^ 130))
     (hσ : Fintype.card σ ≤ 2 ^ 50000)
-    (f : σ → List (Str (40 * 768 + 256 - 1) × (Fin 256 → Bool)) → Str 1000000 → σ)
-    (D : σ → List (Str (40 * 768 + 256 - 1) × (Fin 256 → Bool)) → (Fin 40 → Fin 32) → Bool)
-    (ms ms' : List (Fin 256 → Bool)) (hlen : ms.length = ms'.length) (st₀ : σ) :
-    |P PSIC.StratifiedKey.Ext f D (ms.map (·, false)) st₀
-        - P PSIC.StratifiedKey.Ext f D (ms'.map (·, false)) st₀|
+    (f : σ → List (Z × (Fin ℓ → Bool)) → Str 1000000 → σ)
+    (D : σ → List (Z × (Fin ℓ → Bool)) → κ → Bool)
+    (ms ms' : List (Fin ℓ → Bool)) (hlen : ms.length = ms'.length) (st₀ : σ) :
+    |P Ext f D (ms.map (·, false)) st₀
+        - P Ext f D (ms'.map (·, false)) st₀|
       ≤ (ms.length : ℚ) / 2 ^ 128 := by
-  have h1 := reuse_advantage_le PSIC.StratifiedKey.Ext f D (2 ^ 949870) (1 / 2 ^ 130) (by positivity)
-    PSIC.StratifiedKey.stratified_extractsQ ms ms' hlen st₀
+  have h1 := reuse_advantage_le Ext f D (2 ^ 949870) (1 / 2 ^ 130) (by positivity)
+    hExt ms ms' hlen st₀
   refine h1.trans ?_
   have hσ' : (Fintype.card σ : ℚ) ≤ 2 ^ 50000 := by exact_mod_cast hσ
   have hfrac : (Fintype.card σ * ((2 ^ 949870 : ℕ) : ℚ)) / (2 : ℚ) ^ 1000000 ≤ 1 / 2 ^ 130 := by
@@ -475,5 +474,20 @@ theorem stratified_reuse {σ : Type*} [Fintype σ] [DecidableEq σ]
   rw [show (2 : ℚ) ^ 130 = 2 ^ 128 * 4 by rw [show (130 : ℕ) = 128 + 2 by norm_num, pow_add]; norm_num]
   field_simp
   ring
+
+/-- **Key reuse for the 200-bit stratified key.** With memory of at most
+`2^50000` states carried between rounds (plus the public transcript), fresh
+million-bit broadcasts and fresh public seeds each round, adaptive storage,
+and the key disclosed at the end, any two sequences of `T` 256-bit messages
+are distinguished with advantage at most `T · 2^{-128}`. -/
+theorem stratified_reuse {σ : Type*} [Fintype σ] [DecidableEq σ]
+    (hσ : Fintype.card σ ≤ 2 ^ 50000)
+    (f : σ → List (Str (40 * 768 + 256 - 1) × (Fin 256 → Bool)) → Str 1000000 → σ)
+    (D : σ → List (Str (40 * 768 + 256 - 1) × (Fin 256 → Bool)) → (Fin 40 → Fin 32) → Bool)
+    (ms ms' : List (Fin 256 → Bool)) (hlen : ms.length = ms'.length) (st₀ : σ) :
+    |P PSIC.StratifiedKey.Ext f D (ms.map (·, false)) st₀
+        - P PSIC.StratifiedKey.Ext f D (ms'.map (·, false)) st₀|
+      ≤ (ms.length : ℚ) / 2 ^ 128 :=
+  reuse_at_five_percent PSIC.StratifiedKey.Ext PSIC.StratifiedKey.stratified_extractsQ hσ f D ms ms' hlen st₀
 
 end PSIC.KeyReuse

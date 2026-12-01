@@ -101,9 +101,28 @@ def verify_lean_certificate() -> None:
         raise ArithmeticError("Lean total error")
 
 
+def verify_512_certificate() -> None:
+    """Check the three finite bounds used by PSIC.StratifiedKey512."""
+    rows, columns, block_bits = 48, 16, 1024
+    cutoff, heavy_bits, output_bits = 99, 400, 512
+    # Bound the binomial coefficient by 2^(rows * columns), as in Lean.
+    heavy_exponent = 50_130 + rows * columns - cutoff * (block_bits - heavy_bits)
+    if heavy_exponent != -10_878:
+        raise ArithmeticError("512-bit profile: heavy-string bound")
+    if (rows * (cutoff - 1) ** (rows - 1)) << 132 >= ((rows - 1) * columns) ** (rows - 1):
+        raise ArithmeticError("512-bit profile: sampler bound")
+    if (rows**2 << (output_bits + 2 * 138)) >= 1 << (2 * heavy_bits):
+        raise ArithmeticError("512-bit profile: hashing bound")
+    # Compare the three upper bounds against 2^-130 at a common denominator.
+    if 1 + (1 << (10_878 - 132)) + (1 << (10_878 - 138)) >= 1 << (10_878 - 130):
+        raise ArithmeticError("512-bit profile: total error")
+
+
 if __name__ == "__main__":
     verify_certificate()
     print("Written proof (780 pairs, 1/2 factor): three errors <= 2^-132.")
     verify_lean_certificate()
     print("Lean budget (1,600 pairs, no 1/2 factor): total < 2^-130.")
     print("Extracts error <= 2^-130. BSM advantage <= 2^-128.")
+    verify_512_certificate()
+    print("192-bit key / 512-bit pad: extractor error < 2^-130 and BSM advantage <= 2^-128.")

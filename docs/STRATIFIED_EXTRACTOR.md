@@ -72,3 +72,25 @@ Cauchy–Schwarz, first over the outputs and then over the uniform seed, gives $
 Take $s=50000$, $\tau=2^{949870}$ and $\varepsilon=\delta=2^{-130}$. Then $\tau 2^s=\delta 2^{1000000}$ exactly. The conclusion of `bsm_of_extractor_params` gives message-pair advantage at most $2(\varepsilon+\delta)=2^{-128}$. This is **56 bits of net expansion per use** when counting secret bits. It assumes the broadcast is uniform and that the late public seed is independently uniform. Reuse with the same broadcast or correlated seeds would require its own joint-view analysis.
 
 Run `python scripts/stratified_extractor.py` to check the three finite inequalities and the Lean budget. The proof uses the sample-then-extract approach and two-universal hashing. The constants above come from the block counts in steps 1–3. [Vadhan, locally computable extractors](https://people.seas.harvard.edu/~salil/research/localext-abs.html) · [Leftover hash lemma](https://crypto.stanford.edu/pbc/notes/crypto/session.html)
+
+## A 192-bit key for a 512-bit pad
+
+Both profiles use a uniform million-bit broadcast and allow 50,000 bits of classical storage. The 512-bit profile spends more reads and fresh public randomness to produce a longer pad.
+
+| Quantity per round | 256-bit pad | 512-bit pad |
+|---|---:|---:|
+| Rows × columns × bits per block | 40 × 32 × 768 | 48 × 16 × 1,024 |
+| Secret key bits | 200 | 192 |
+| Broadcast bits read | 30,720 | 49,152 |
+| Independent public seed bits after storage | 30,975 | 49,663 |
+| Pad bits minus key bits for one use | 56 | 320 |
+
+For the 512-bit pad, each four-bit key digit selects one block from its row. There are 768 blocks and 213,568 unused broadcast bits. Call a realized block value heavy when its conditional probability exceeds $2^{-400}$. With cutoff 99, the three terms in the extractor error satisfy
+
+- heavy strings: $p_1 \le 2^{50130+768-99(1024-400)}=2^{-10878}$,
+- fewer than two light selections on the remaining strings: $p_2 \le 48(98/752)^{47}<2^{-132}$,
+- hashing the good mass: $p_3 \le 48\sqrt{2^{512}}\,2^{-400}<2^{-138}$.
+
+Their sum is below $2^{-130}$. The storage reduction gives message-pair advantage at most $2^{-128}$. Across $T$ fresh independent broadcasts and late independent seeds, the same key gives advantage at most $T/2^{128}$ for two fixed equal-length message sequences, with adaptive classical storage and final key disclosure.
+
+The Lean statements are `stratified_extractsQ`, `stratified_bsm` and `stratified_reuse` in [PSIC.StratifiedKey512](../PSIC/StratifiedKey512.lean). The reference script's sampling and hashing functions implement the original 256-bit profile; its integer certificates check both profiles.
