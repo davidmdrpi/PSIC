@@ -187,28 +187,32 @@ It reports the abort rate with causes, seed-release timing, receiver memory and 
 
 ### Result: 10,000 rounds
 
-`soak --rounds 10000 --fault-seed 2026` over multicast, with all four participants, took 40 minutes on one host. Every check passes. The run was repeated after the memory-measurement fix below, with identical integrity results; the fault plan is deterministic in the seed.
+`soak --rounds 10000 --fault-seed 2026` ran over multicast with all four participants, at commit 040b167, and took 42 minutes on one host. It includes the key-slot faults, journal-based event counting and the full-recording control check. Every check passes:
 
 | Check | Result |
 |---|---|
-| Silently corrupted records | **0** (7,442 accepted, all exact) |
-| Duplicate accepted records | **0** (7,442 acceptances, 7,442 distinct rounds, across 482 kills and restarts) |
-| Pad inputs used for two ciphertexts | none (9,097 ciphertexts) |
-| Benign-fault rounds delivered (liveness) | 6,478 / 6,478 |
-| Bounded recorder | largest carry 6,218 B ≤ 6,250 B. The replay probe found nothing in 10,000/10,000 rounds, and no record was recovered after per-round key disclosure. |
+| Silently corrupted records | **0** (6,967 accepted, all exact) |
+| Duplicate accepted records | **0** (6,967 acceptances, 6,967 distinct rounds, across 470 kills and restarts) |
+| Emissions and acceptances per round, from the receivers' journals | at most one each. 8,866 emissions and 6,967 acceptances journaled, equal to the 8,866 ciphertexts relayed and 6,967 acceptances reported |
+| Pad inputs used for two ciphertexts | none |
+| Benign-fault rounds delivered (liveness) | 6,162 / 6,162 |
+| Full-recording control | reconstructed the record in 8,865 / 8,865 eligible rounds (Alice emitted under the round's key, and the control committed) |
+| Bounded recorder | largest carry 6,218 B ≤ 6,250 B. The replay probe found nothing in 10,000/10,000 rounds, and no record was recovered after per-round disclosure |
 | Key schedule | 10,000 independent keys, each disclosed after its own round's commitments |
 
 | Measurement | Value |
 |---|---|
-| Abort rate | 25.6% (2,558 rounds), at a 50% fault rate and a 5% kill rate |
-| Abort causes | ciphertext tampered or dropped 650; seed dropped or tampered 778; incomplete broadcast (datagram loss or tampering) 558; duplicate seed 156; kill after commitment 244; the rest are combinations of these |
-| Valid-message latency, Bob, seed arrival → accepted record | p50 4.7 ms, p95 6.9 ms, max 45 ms. This includes two fsync'd ledger writes and the relay. |
-| Seed release after the coordinator held every storage report | p50 0.11 ms, p95 0.19 ms |
-| Seed release after the last storage child was reaped (wall clock, same host) | p50 0.43 ms, p95 0.78 ms, max 15 ms |
-| Honest receiver protocol state | carry 6,193 B; reorder buffer peak 20,400 B (16-datagram window) |
-| Receiver memory | Recorder gates stay flat at about 27–28 MB. Honest storage children peak at 26.7 MB. Alice's and Bob's gates grow from 27.7 to 34.8 MB over 10,000 rounds, about 0.7 KB per consumed round. That is the ledger's in-memory index of round, broadcast and seed digests, which grows linearly by design. |
+| Abort rate | 30.3% (3,033 rounds), at a 50% fault rate and a 5% kill rate |
+| Abort causes | ciphertext tampered or dropped 620; seed dropped or tampered 611; incomplete broadcast 516; Alice's ledger refusing an already-used one-use slot 375; Bob rejecting a seed or ciphertext for another key slot 300; duplicate seed 157; kill after commitment 235; the rest are combinations of these |
+| Valid-message latency, Bob, seed arrival → accepted record | p50 6.0 ms, p95 8.8 ms, max 54 ms. This includes two fsync'd ledger writes and two journal writes. |
+| Seed release after the coordinator held every storage report | p50 0.12 ms, p95 0.21 ms, max 113 ms (a single scheduling outlier) |
+| Seed release after the last storage child was reaped (wall clock, same host) | p50 0.49 ms, p95 0.83 ms |
+| Honest receiver protocol state | carry 6,193 B; reorder buffer peak 20,400 B |
+| Receiver memory | Recorder gates stay at about 28 MB, and honest storage children peak at about 27 MB. Alice's and Bob's gates grow from about 29 to 36 MB over 10,000 rounds, which is the ledger's in-memory digest index. |
 
-Memory is measured from `/proc` (`VmHWM`, `VmRSS`), per address space. The first run used `ru_maxrss`, which survives `exec`, so receivers restarted from the coordinator reported its growing size (about 300 MB) as their own.
+**Slot faults in the soak.** All key-slot faults use one spare slot. The first time Alice is told the spare and the beacon follows her, she encrypts under it, and Bob rejects the ciphertext's slot. Her ledger then records the spare as used. Every later Alice-side slot fault is refused by her ledger at commit ("one-use key already used"): a third layer, correct but earlier than the slot checks. Bob-side faults never consume a slot, so they exercise his seed check (146 rounds) and his ciphertext check (154) throughout. The `slot-mismatch` scenario exercises all three paths deterministically.
+
+Earlier runs of the same soak, before the slot binding and the journals, gave the same integrity results with 7,442 deliveries. Their first memory figures were wrong: `ru_maxrss` survives `exec`, so restarted receivers inherited the coordinator's size. Memory is now read per address space from `/proc` (`VmHWM`, `VmRSS`).
 
 ## Separate hosts
 
