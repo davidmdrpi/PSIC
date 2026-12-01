@@ -21,6 +21,8 @@ secure against an adversary who stores `s < N` bits of an `N`-bit broadcast
 | **Bounded key reuse:** the same key over `T` fresh broadcasts with late public seeds, adaptive storage, key disclosed at the end | **Proved**: advantage `≤ T · 2^{-128}` for both profiles; general `2T(ε + |σ|τ/2^N)` from `ExtractsQ` | `KeyReuse.stratified_reuse`, `StratifiedKey512.stratified_reuse`, `KeyReuse.reuse_advantage_le` |
 | **One use against quantum storage:** any encoding into a `d`-dimensional quantum memory; measurement after key, seed and ciphertext | **Proved**: `(P(m₀) − P(m₁))² ≤ 2^ℓ · d · F / \|Ω\|`; `≤ 2^-128` at 30,208 qubits (256-bit profile) and 48,384 qubits (512-bit profile); `≤ 2^-280` at 50,000 qubits with 133-byte blocks. Does not use key secrecy; reuse and the original layouts at 50,000 qubits are open | `QuantumStorage.quantum_pair_sq_le`, `stratified_quantum`, `stratified512_quantum`, `blocks133_quantum` |
 
+For quantum storage, see the [one-use finite bounds and smoothing analysis](QUANTUM_STORAGE.md). The Lean reuse theorems above concern classical storage.
+
 ## Why the Fourier method alone does not reach it
 
 *(Corrected after review: an earlier version counted a factor `2^ℓ` twice.)*

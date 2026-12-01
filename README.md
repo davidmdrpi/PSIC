@@ -175,7 +175,9 @@ trust.
   Cauchy–Schwarz; it needs no trace norms. One use only, and it does not use
   key secrecy: the sample must hold more uniform bits than the memory has
   qubits. The original layouts at 50,000 qubits and key reuse against
-  quantum memory remain open.
+  quantum memory remain open. Written proof, smoothing analysis and integer
+  checks: [Quantum storage](docs/QUANTUM_STORAGE.md),
+  `scripts/quantum_storage_bounds.py`.
 * `Walsh.bent_flat` and `Walsh.parity_spike`: small Fourier spectra,
   checked by the kernel, showing the difference between a linear function
   (one spike that Fourier methods find) and a bent function (flat).
