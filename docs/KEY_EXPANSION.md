@@ -16,7 +16,7 @@ secure against an adversary who stores `s < N` bits of an `N`-bit broadcast
 | Two-universality of linear maps and of Toeplitz matrices | Proved | `LeftoverHash.linear_universal`, `toeplitz_universal` |
 | Block sampler: prefix-tree count, heavy blocks (step 1), selection bound with AM–GM (step 2), light-atom bound (step 3) | Proved, general parameters | `BlockSampler.card_many_heavy`, `frac_bad_keys`, `card_two_light` |
 | Sample-then-hash is a strong extractor (composition with the LHL) | Proved, general parameters | `BlockSampler.ext_extracts` |
-| **Key expansion: 200 secret bits → 256-bit pad** (draft PR #2's construction) | **Proved** (one use, classical storage game) | `StratifiedKey.stratified_extracts`, `stratified_bsm` |
+| **Key expansion: 200 secret bits → 256-bit pad** (draft PR #2's construction) | **Proved** (one use, classical storage game). Worked proof: [`STRATIFIED_EXTRACTOR.md`](STRATIFIED_EXTRACTOR.md); reference code: `scripts/stratified_extractor.py` | `StratifiedKey.stratified_extracts`, `stratified_bsm` |
 
 ## Why the Fourier method alone does not reach it
 

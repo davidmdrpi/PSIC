@@ -142,7 +142,9 @@ trust.
   sampler argument (`BlockSampler`) covers heavy-block counting via a
   prefix tree, the selection bound via AM–GM, the light-atom bound for
   dependent blocks, and the composition with the leftover hash lemma
-  (`ext_extracts`). One use, classical storage game.
+  (`ext_extracts`). One use, classical storage game. Worked proof:
+  [`docs/STRATIFIED_EXTRACTOR.md`](docs/STRATIFIED_EXTRACTOR.md); runnable
+  reference: `scripts/stratified_extractor.py`.
 * `Walsh.bent_flat` and `Walsh.parity_spike`: small Fourier spectra,
   checked by the kernel, showing the difference between a linear function
   (one spike that Fourier methods find) and a bent function (flat).
