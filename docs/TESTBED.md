@@ -61,8 +61,10 @@ The coordinator also uses lab-plane messages (`OPEN`, `SYNC`, `CLOSE`, `RESULT`)
 | Credential | Held by | Authenticates |
 |---|---|---|
 | `broadcast` | broadcaster, alice, bob | every broadcast datagram (or TCP frame) |
-| `beacon-alice` / `beacon-bob` | coordinator and that receiver | the public seed |
-| `alice-bob` | alice, bob | the ciphertext, end to end, binding the profile, round id, seed digest and ciphertext |
+| `beacon-alice` / `beacon-bob` | coordinator and that receiver | the public seed, binding the profile, round id, seed, key slot and key epoch |
+| `alice-bob` | alice, bob | the ciphertext, end to end, binding the profile, round id, seed digest, ciphertext, key slot and key epoch |
+
+Every role validates its credentials file before it starts (`require_creds`). The file must be for that role, contain every link the role holds, and hold 32-byte keys. An honest receiver with a gap refuses to run, and an honest storage child refuses to parse an unauthenticated broadcast. That path is for recorders only.
 
 The coordinator relays the ciphertext but does not hold `alice-bob`. It can drop or replay a ciphertext, but it cannot forge or alter one. Tags are HMAC-SHA256 with domain separation (`PSIC-testbed/2|<context>|…`) and constant-time comparison. Integrity is therefore computational.
 
@@ -70,7 +72,7 @@ The coordinator relays the ciphertext but does not hold `alice-bob`. It can drop
 * Broadcast tags are computed from the broadcast and an independent key. They are sent *during* the storage phase, so a recorder that wants them must store them like any other broadcast byte. Storage stays a (randomized) function of the broadcast, and the Lean theorem holds for each fixed value of the independent key.
 * Seed and ciphertext tags are functions of public values (round id, seed, ciphertext) and independent keys. They reveal nothing about the broadcast beyond the ciphertext itself.
 
-**Bob cannot silently decrypt with the wrong pad.** His broadcast is authenticated, so it equals Alice's. His seed is authenticated and bound into Alice's ciphertext tag, so it equals hers. Same key, same broadcast, same seed: same pad.
+**Bob cannot silently decrypt with the wrong pad.** His broadcast is authenticated, so it equals Alice's. His seed is authenticated and bound into Alice's ciphertext tag, so it equals hers. His key is the slot the beacon authenticated and Alice's tag names (plus the provisioning epoch, `--key-epoch`). Each receiver checks that slot against the one it actually committed under, and fails closed on any difference. So Alice and Bob have the same key, the same broadcast and the same seed, and therefore the same pad. The `OPEN` message that tells a receiver which slot to use is lab-plane and unauthenticated, but a wrong slot there can only cause an abort. The `slot-mismatch` scenario and the soak's slot faults cover both detection paths.
 
 ### Key schedules
 
@@ -89,25 +91,33 @@ The coordinator logs every commit and disclosure. The check *no key reached the 
 
 Recorders receive only the round id (public header data), the seed, the ciphertext and its tag and, in tests, the key. This matches the distinguisher's inputs in the theorems: the bounded state, the key, and the seed–ciphertext transcript. **No protocol message carries the broadcast digest.** Alice and Bob keep it in their local ledgers, and Bob binds the ciphertext to the round id and seed digest alone. Anything a recorder wants from the broadcast, digest included, has to come out of its own 6,250 bytes.
 
-### Harness telemetry is assumed private
+### Harness telemetry and the observer boundary
 
-The harness also runs lab-plane control connections between the coordinator and every role, and the theorem comparison assumes **no recorder can observe them**. After storage closes they carry:
+The harness runs lab-plane control connections between the coordinator and every role. The boundary for the theorem comparison is:
 
-| Message | Carries | Why it must stay away from recorders |
+* **Trusted observers of test data:** the coordinator (it provisions the keys and chose the test record), the lab processes, and these control connections.
+* **Untrusted:** the recorders and everything on the broadcast link and the relay path.
+
+The comparison assumes no recorder can observe the control connections. After storage closes they carry:
+
+| Message | Carries | Note |
 |---|---|---|
-| broadcaster `SENT` | the broadcast digest | 32 bytes of side information about the broadcast, free of the storage cap |
+| broadcaster `SENT` | the broadcast digest | 32 bytes of side information about the broadcast, free of the storage cap if exposed |
 | Alice's and Bob's `RESULT` (`pad_inputs`) | the broadcast digest | as above |
-| Bob's `RESULT` | the recovered plaintext | it is the test oracle, and would hand over the record outright |
-| every `COMMIT` | status, carry size, reception counts, timing | key-independent, but there is no reason to expose it |
+| Bob's `RESULT` / `SYNCED` | `accepted` and `record_ok`: a local check against the expected test record | **no plaintext by default**; `--telemetry-plaintext` (lab diagnostics) adds it |
+| recorders' `RESULT` / `FINAL_PART` | `accepted` and `record_ok` for their recovery attempt | the same verdict, no plaintext by default |
+| every `COMMIT` | status, carry size, reception counts, timing | key-independent |
 
-Authentication alone would not help, because it leaves the contents readable. In the single-host runs these connections are loopback TCP sockets between processes the harness owns, and a recorder process never holds them. In `netns_lab.sh` they are unicast TCP across the shared bridge. A learning bridge forwards them only to their endpoints, but a recorder that captures on a flooding or mirrored port would see them. That is acceptable for an emulation, not for a test that relies on it. For a shared-link test, carry this telemetry on an isolated or confidential channel (a separate management network or a VPN), or turn it off. Otherwise the digest's disclosure has to be accounted for in the bound, and the plaintext oracle invalidates the run.
+Bob validates the record locally because it is a fixed, public test record. With a private record, the check would have to stay local in the same way: a plaintext must never be sent to the harness over a connection an observer could read. Authentication alone would not help, because it leaves the contents readable.
+
+In the single-host runs, the control connections are loopback TCP sockets between processes the harness owns, and a recorder process never holds them. In `netns_lab.sh` they are unicast TCP across the shared bridge. A learning bridge forwards them only to their endpoints, but a recorder that captures on a flooding or mirrored port would see the digests. That is acceptable for an emulation, but not for a test that relies on it. On a shared link, carry the control plane on an isolated or confidential channel (a separate management network or a VPN). Otherwise the digests' disclosure has to be accounted for in the bound.
 
 ### Wire formats
 
 * **Datagram (≤ 1,267 bytes):** `"PSICDG02"` ‖ profile ‖ round id (16) ‖ index (u16) ‖ count (u16) ‖ offset (u32) ‖ length (u16) ‖ payload (≤ 1,200) ‖ HMAC-SHA256 tag (32). There are 105 datagrams per broadcast.
 * **TCP frame (125,093 bytes; `--transport tcp`):** `"PSICBC01"` ‖ profile ‖ round id ‖ length ‖ broadcast ‖ SHA-256 ‖ HMAC tag.
 * **Carry:** tag (1) ‖ round id (16) ‖ SHA-256 of the broadcast (32) ‖ body. Every byte is counted. For recorders, the join byte is counted too.
-* **Seed and ciphertext:** JSON messages, each carrying a `tag` over its bound fields.
+* **Seed and ciphertext:** JSON messages, each carrying a `tag` over its bound fields (`SEED_FIELDS`, `CT_FIELDS` in `psic_net.py`), including the key slot and epoch.
 
 ## Storage accounting
 
@@ -143,10 +153,13 @@ Without disclosure (`--no-disclose`), recovery is reported as `SKIP (untested)`.
 | `restart-alice` | Alice is killed after emitting, restarted, and the round is replayed | refused by the ledger |
 | `overflow` | a recorder writes one byte over the cap | the gate discards the carry |
 | `leak-replay` | the broadcaster keeps serving the broadcast | **caught**: the run fails, as it must |
+| `slot-mismatch` | a receiver's `OPEN` names another key slot; the beacon seals the true slot, or follows the wrong one; Bob or Alice is the victim | Bob accepts nothing. The seed check catches the first case and the ciphertext check the others |
 
 **Feedback reveals no positions.** A receiver's status depends only on which datagrams arrived intact. Every receiver reads every datagram, and an honest receiver's carry size is constant. No digest of the sample is ever sent or stored.
 
-**Ledger.** It is append-only and fsync'd, and it stores only public digests. It has a single owner: an exclusive `flock` is held for the process lifetime. Alice writes before she emits and Bob writes before he releases a plaintext, so a crash loses at most the round in flight and never reuses a pad or accepts a record twice.
+**Ledger.** It is append-only and fsync'd, and it stores only public digests and one-use key slots. It has a single owner: an exclusive `flock` is held for the process lifetime. Alice writes before she emits and Bob writes before he releases a plaintext, so a crash loses at most the round in flight and never reuses a pad or accepts a record twice.
+
+**Event journals.** Alice and Bob also append every emission and acceptance to a separate fsync'd journal (`<ledger>.events`), which survives kills and restarts. The gate counts events from these journals, not from reports. It fails if any round has two emissions or two acceptances, by any incarnation of a receiver, or if the journals disagree with the harness's counts. The coordinator also counts every ciphertext Alice sends per round, not just the first. A remote coordinator cannot read the journals, so there the check reports `SKIP`.
 
 ## The soak gate (`soak`)
 
@@ -157,6 +170,7 @@ Each round independently gets either no fault or one or two network faults, at `
 | broadcast datagrams, per receiver | loss (1%), tampering (1%), duplication (5%), reordering (5%) |
 | seed to Alice or Bob | drop, tamper, duplicate, replay of the previous round's authentic seed, delay past the ciphertext (Bob) |
 | ciphertext to Bob | drop, tamper, duplicate, replay of the previous round's authentic ciphertext, forgery with a random tag |
+| key slot (`OPEN`) | one receiver is told a spare slot; the beacon seals either the round's slot or the wrong one |
 | receivers | kill Alice after commitment or after emitting; kill Bob after commitment or after processing the ciphertext; restart with the same ledger |
 
 The gate checks:
@@ -164,6 +178,8 @@ The gate checks:
 * zero silently corrupted records;
 * zero duplicate accepted records (no round or pad accepted twice), across restarts;
 * no round, broadcast or seed used for two ciphertexts;
+* from the receivers' own journals, no round with two emissions or two acceptances, with the journals agreeing with the reports;
+* the full-recording control reconstructs the record in every eligible round (Alice emitted under the round's key and the control committed). The denominator is reported, and a missing result fails;
 * **liveness**: every round with only benign faults (datagram duplication or reordering, seed replay or delay, ciphertext duplication or replay) delivers the record;
 * all the recorder and key-schedule checks above.
 
@@ -216,7 +232,7 @@ python3 scripts/psic_testbed.py broadcaster --coordinator COORD:7400 --iface BCA
 python3 scripts/psic_testbed.py participant --role bob --coordinator COORD:7400 --iface BOB_IP --creds creds-bob.json --key-file sampling.keys --ledger bob.ledger
 ```
 
-Run Alice the same way as Bob. Run the recorders with `--role recorder --name recorder-bounded` (and `--name recorder-control --strategy full`). `--disclose-key-file` is test-only. The multicast TTL is 1, so all hosts must share a LAN segment, and the multicast port must be open in their firewalls.
+Run Alice the same way as Bob. Run the recorders with `--role recorder --name recorder-bounded` (and `--name recorder-control --strategy full`). `--disclose-key-file` is test-only. Put the coordinator's control connections on a management network the recorder hosts cannot observe (see the observer boundary above). Receivers report only verdicts by default, but `SENT` and `pad_inputs` still carry broadcast digests. The multicast TTL is 1, so all hosts must share a LAN segment, and the multicast port must be open in their firewalls.
 
 ## Not covered
 
