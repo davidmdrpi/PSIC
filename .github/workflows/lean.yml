@@ -10,3 +10,5 @@ jobs:
       - uses: leanprover/lean-action@v1
         with:
           use-mathlib-cache: true
+      - name: Check stratified extractor certificates
+        run: python3 scripts/stratified_extractor.py
