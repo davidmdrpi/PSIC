@@ -107,8 +107,8 @@ Per scheme, using the four items required above:
 
 | Scheme | Parameter set | Security goal | Applicable theorem | Resource estimate at the parameter set | PSIC rating |
 |---|---|---|---|---|---|
-| ML-KEM-512/768/1024 | `n = 256`, ranks 2/3/4 | IND-CCA (rests on decision MLWE) | Search-MLWE key recovery, asymptotic in `n`, covers the growing-`n` families | None practical. The paper's own bound for ML-KEM-512 involves ranks over `2^{10400}` | **Asymptotic assumption refuted (quantum); deployed sets not shown broken.** Excluded from PSIC's long-term trust list as a **conservative project policy**, not a demonstrated break |
-| ML-DSA-44/65/87 | `n = 256`, `(k,ℓ)` = (4,4)/(6,5)/(8,7) | EUF-CMA (MLWE for keys, Module-SIS for forgery) | MLWE families covered asymptotically. For the standard sets the probability bound exceeds 1 (vacuous). **Module-SIS not treated** | None | **On watch, downgraded.** Asymptotic key-recovery evidence only. Forgery assumption untouched |
+| ML-KEM-512/768/1024 | `n = 256`, ranks 2/3/4 | IND-CCA (rests on decision MLWE) | Search-MLWE key recovery, asymptotic in `n`, covers the growing-`n` families | None practical. The paper's own bound for ML-KEM-512 involves ranks over `2^{10400}` | **Quasi-polynomial quantum key recovery for the specified growing-degree families; deployed degree 256 remains outside the scheme-family theorem.** This rules out exponential quantum hardness for those families. Polynomial-time quantum hardness stays open. Excluded from PSIC's long-term trust list as a separate, **conservative project policy**, not a demonstrated break |
+| ML-DSA-44/65/87 | `n = 256`, `(k,ℓ)` = (4,4)/(6,5)/(8,7) | EUF-CMA (MLWE for keys, Module-SIS for forgery) | MLWE families covered asymptotically. For the standard sets the probability bound exceeds 1 (vacuous). **The ML-DSA Module-SIS parameters are not treated** (paper 1 has a Module-SIS theorem for other parameters) | None | **On watch, downgraded.** Asymptotic key-recovery evidence only. Forgery assumption untouched |
 | Falcon-512/1024 | `n = 512 / 1024`, rank-2 NTRU | EUF-CMA | Dense rank-one submodule when the key norm is below `√q`. **Falcon keys not treated** | None | **On watch.** Not covered as stated |
 
 What this changes for PSIC: under the RH/DHSP scenario, structured lattices
@@ -120,26 +120,17 @@ its bounds give no subexponential algorithm for LWE or SIS without module
 structure. Papers 2–4 are reductions and a classical PKE from worst-case
 GapSVP, which are *positive* results for unstructured lattice crypto.
 
-## Recommended trapdoor-free stack
+## Recommended stack
 
-* **Signatures:** SLH-DSA (hash-based), optionally combined with FAEST or
-  SDitH (MPC-in-the-head on AES or random syndrome decoding).
-* **Key exchange:** a hybrid of plain-LPN or HQC encryption **and** an
-  unconditional channel, so the session keys survive even if every Tier 3
-  assumption falls. Today that channel means physically distributed pads,
-  or bounded-storage encryption. For **one message bit**, PSIC now proves
-  the short-key regime unconditionally (`PSIC/Hypercontractivity.lean`,
-  transported to the scheme's `enc` in `PSIC/BoundedStorageBridge.lean`).
-  Advantage `≤ 2^{-t}` holds whenever
-  `(2m-1)^{mk} 2^{s+2mt} ≤ C(N,k)^m` for some `m ≥ 1`. At 5% storage and
-  `t = 128`, that is about 70 key positions for broadcasts of `10^4` to
-  `10^6` bits. Check each parameter set with `scripts/bsm_params.py`, because
-  small `N` fails: one stored bit always gets `1/C(N,k)`. Multi-bit messages
-  are proved with independent keys per bit (`PSIC/BoundedStorageMulti.lean`,
-  advantage `≤ ℓ · 2^{-t}`). That key is longer than the message. **Key
-  expansion** is proved for one construction (`PSIC/StratifiedKey.lean`):
-  a 200-bit key and a late public seed give a 256-bit pad, with advantage
-  `≤ 2^{-128}` against 50,000 stored bits of a million-bit broadcast. It
-  covers one use only.
-* **Symmetric layer:** AES-256 or SHAKE256 with doubled security margins
-  (Grover), plus Wegman–Carter MACs where a one-time key is available.
+See [`PORTFOLIO.md`](PORTFOLIO.md) for the full Tier 3 portfolio, including
+open-internet key establishment where neither a broadcast channel nor a
+pre-shared key exists. In short:
+
+* **Where a broadcast or pre-shared key exists:** use the unconditional
+  layer. That means one-time pads, or bounded-storage encryption with the
+  proved parameters (`PSIC/Hypercontractivity.lean`, `PSIC/StratifiedKey.lean`:
+  a 200-bit key gives a 256-bit pad, advantage `≤ 2^{-128}` against 50,000
+  stored bits of a million-bit broadcast, one use).
+* **Otherwise:** a hybrid KEM over distinct families, without cyclotomic
+  structure, combined through a KDF, plus hash-based signatures. See the
+  portfolio document.

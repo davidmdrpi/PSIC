@@ -162,7 +162,11 @@ the other way round, as a design criterion: look for problems whose hidden
 symmetry is non-abelian or whose spectrum is flat. See
 [`docs/FOURIER.md`](docs/FOURIER.md), and
 [`docs/THREAT_RH_DHSP.md`](docs/THREAT_RH_DHSP.md) for an audit against an
-adversary that has proved RH and solved the dihedral HSP.
+adversary that has proved RH and solved the dihedral HSP, and
+[`docs/PORTFOLIO.md`](docs/PORTFOLIO.md) for the Tier 3 portfolio after the
+2026 lattice results: no structured rings as standalone anchors, plain LWE
+for any lattice leg, hash-based signatures first, and a KDF-combined hybrid
+KEM over distinct families.
 
 ## Roadmap
 
