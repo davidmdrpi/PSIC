@@ -147,6 +147,11 @@ trust.
   (`ext_extracts`). One use, classical storage game. Worked proof:
   [`docs/STRATIFIED_EXTRACTOR.md`](docs/STRATIFIED_EXTRACTOR.md); runnable
   reference: `scripts/stratified_extractor.py`.
+* `StratifiedKey512.stratified_bsm` proves the second profile: a 192-bit key
+  selects 49,152 broadcast bits and a late 49,663-bit public seed produces a
+  512-bit pad. This gives 320 bits of net expansion for one use at the same
+  50,000-bit storage bound. `StratifiedKey512.stratified_reuse` proves
+  advantage `≤ T / 2^128` for fixed equal-length message sequences.
 * `KeyReuse.stratified_reuse` (**bounded key reuse**): the same 200-bit key
   encrypts a sequence of `T` messages across `T` fresh broadcasts, each
   with its own late public seed. The adversary's memory (at most 50,000
@@ -234,8 +239,8 @@ KEM over distinct families.
    leakage lemma and the reduction from BSM to any strong extractor are
    proved (`KeyExpansion`), and so is the leftover hash lemma with
    Toeplitz universality (`LeftoverHash`). **Key expansion is now proved**
-   for draft PR #2's stratified block sampler (`StratifiedKey`): 200
-   secret bits protect a 256-bit message at 5% storage with advantage
+   for two stratified profiles: 200 secret bits protect a 256-bit message,
+   and 192 protect a 512-bit message. At 5% storage both give advantage
    `≤ 2^{-128}` per use, and **reuse across `T` fresh broadcasts costs
    `T · 2^{-128}`** (`KeyReuse`). Open: adaptively chosen messages, longer
    pads per key, and the general averaging-sampler route in
