@@ -163,7 +163,8 @@ trust.
   `ExtractsQ`. The proof uses hybrids that replace pads by uniform ones
   front to back. Known plaintext is covered. Messages chosen adaptively
   after seeing earlier ciphertexts are not yet covered.
-* In the one-use quantum storage game, a dimension bound gives message-pair
+* **One-use quantum storage (written proof and integer checks).** Lean
+  formalization remains open. The dimension bound gives message-pair
   advantage `≤ 2^-128` at 30,208 qubits for the 256-bit pad and 48,384
   qubits for the 512-bit pad. A 133-byte block variant reaches 50,000
   qubits. The proof, finite checks, and open original-layout target are in
