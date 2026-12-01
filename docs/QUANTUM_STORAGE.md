@@ -1,6 +1,6 @@
 # One-use key expansion with bounded quantum storage
 
-**Result.** For the exact 256- and 512-bit samplers on main, the message-pair distinguishing advantage is at most $2^{-128}$ with 30,208 and 48,384 retained qubits, respectively. At 50,000 qubits, changing the 512-bit profile's block width from 128 to 133 bytes gives a bound of $2^{-280}$. This is a mathematical proof with executable parameter checks. The Lean results for 50,000 **classical** storage bits and multiple rounds have a different game. A one-use result at 50,000 qubits for either original layout remains open.
+**Result.** For the exact 256- and 512-bit samplers on main, the message-pair distinguishing advantage is at most $2^{-128}$ with 30,208 and 48,384 retained qubits, respectively. At 50,000 qubits, changing the 512-bit profile's block width from 128 to 133 bytes gives a bound of $2^{-280}$. This is a mathematical proof with executable parameter checks, and the dimension bound and all three instances are now machine-checked in Lean ([QuantumStorage](../PSIC/QuantumStorage.lean): `quantum_pair_sq_le`, `stratified_quantum`, `stratified512_quantum`, `blocks133_quantum`). The Lean results for 50,000 **classical** storage bits and multiple rounds have a different game. A one-use result at 50,000 qubits for either original layout remains open.
 
 ## Game
 

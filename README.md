@@ -163,12 +163,21 @@ trust.
   `ExtractsQ`. The proof uses hybrids that replace pads by uniform ones
   front to back. Known plaintext is covered. Messages chosen adaptively
   after seeing earlier ciphertexts are not yet covered.
-* **One-use quantum storage (written proof and integer checks).** Lean
-  formalization remains open. The dimension bound gives message-pair
-  advantage `≤ 2^-128` at 30,208 qubits for the 256-bit pad and 48,384
-  qubits for the 512-bit pad. A 133-byte block variant reaches 50,000
-  qubits. The proof, finite checks, and open original-layout target are in
-  [Quantum storage](docs/QUANTUM_STORAGE.md).
+* `QuantumStorage.quantum_pair_sq_le` (**one-use quantum storage**): the
+  adversary encodes the broadcast into any `d`-dimensional quantum state and
+  measures it after the key, the seed and the ciphertext are revealed. For a
+  two-universal hash with `2^ℓ` outputs and a sampler whose values have at
+  most `F` preimages, `(P(m₀) − P(m₁))² ≤ 2^ℓ · d · F / |Ω|`. Instances:
+  advantage `≤ 2^{-128}` for the 256-bit profile at 30,208 qubits and the
+  512-bit profile at 48,384 qubits, and `≤ 2^{-280}` at 50,000 qubits when
+  the 512-bit profile uses 133-byte blocks (`blocks133_quantum`). The proof
+  is an operator leftover hash lemma (`qlhl`) with Frobenius-norm
+  Cauchy–Schwarz; it needs no trace norms. One use only, and it does not use
+  key secrecy: the sample must hold more uniform bits than the memory has
+  qubits. The original layouts at 50,000 qubits and key reuse against
+  quantum memory remain open. Written proof, smoothing analysis and integer
+  checks: [Quantum storage](docs/QUANTUM_STORAGE.md),
+  `scripts/quantum_storage_bounds.py`.
 * `Walsh.bent_flat` and `Walsh.parity_spike`: small Fourier spectra,
   checked by the kernel, showing the difference between a linear function
   (one spike that Fourier methods find) and a bent function (flat).
@@ -248,7 +257,8 @@ KEM over distinct families.
    for two stratified profiles: 200 secret bits protect a 256-bit message,
    and 192 protect a 512-bit message. At 5% storage both give advantage
    `≤ 2^{-128}` per use, and **reuse across `T` fresh broadcasts costs
-   `T · 2^{-128}`** (`KeyReuse`). Open: adaptively chosen messages, longer
+   `T · 2^{-128}`** (`KeyReuse`). One use against bounded **quantum**
+   storage is proved with qubit budgets (`QuantumStorage`). Open: adaptively chosen messages, longer
    pads per key, and the general averaging-sampler route in
    [`docs/KEY_EXPANSION.md`](docs/KEY_EXPANSION.md).
 3. Merkle puzzles and the Barak–Mahmoody quadratic-gap optimality result
