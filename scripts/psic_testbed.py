@@ -123,8 +123,21 @@ def parse_addr(text: str) -> tuple[str, int]:
     return host or "127.0.0.1", int(port)
 
 
-def maxrss_kb(who: int) -> int:
-    return resource.getrusage(who).ru_maxrss  # KiB on Linux
+def mem_kib() -> dict[str, int]:
+    """This process's own peak and current resident memory.
+
+    `ru_maxrss` survives exec, so a process forked from a large parent reports
+    the parent's size; /proc's VmHWM is per address space and resets on exec.
+    """
+    out = {}
+    try:
+        for line in Path("/proc/self/status").read_text().splitlines():
+            key, _, val = line.partition(":")
+            if key in ("VmHWM", "VmRSS"):
+                out["peak" if key == "VmHWM" else "rss"] = int(val.split()[0])
+    except OSError:
+        out["peak"] = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    return out
 
 
 # --------------------------------------------------------------------------
@@ -655,7 +668,7 @@ def storage_main(args) -> int:
         out = storage_phase(read, args.chunk, args.strategy, key, guess, args.drop_after, auth)
     sock.close()
     if args.stats:
-        ready.write(json.dumps(out.stats).encode())
+        ready.write(json.dumps(dict(out.stats, child_peak_kib=mem_kib().get("peak"))).encode())
     ready.close()
     if out.status == "complete":
         sys.stdout.buffer.write(out.carry)
@@ -887,8 +900,9 @@ def participant_round(ctrl: Conn, opened: dict, args, keys: list[bytes] | None,
     def snapshot() -> dict:
         out = dict(res)
         out["status"], out["reason"] = state, reason
-        out["gate_maxrss_kb"] = maxrss_kb(resource.RUSAGE_SELF)
-        out["child_maxrss_kb"] = maxrss_kb(resource.RUSAGE_CHILDREN)
+        m = mem_kib()
+        out["gate_peak_kib"], out["gate_rss_kib"] = m.get("peak"), m.get("rss")
+        out["child_peak_kib"] = g.stats.get("child_peak_kib")
         return out
 
     def accept_ciphertext(msg: dict) -> None:
@@ -995,6 +1009,7 @@ def participant_round(ctrl: Conn, opened: dict, args, keys: list[bytes] | None,
         elif kind == "DISCLOSE" and not honest:  # one-use trials: this round's key only
             res.update(recorder_recover(entry, bytes.fromhex(msg["key"])))
             res["recovery"] = "after this round's commitment"
+            memory.pop(str(opened["index"]), None)  # one-use: nothing later needs this round
     return snapshot()
 
 
@@ -1730,10 +1745,14 @@ def soak_summary(reports: list[dict], events: list[dict], key_mode: str) -> tupl
     lat = [r["results"]["bob"]["latency_ms"] for r in delivered if "latency_ms" in r["results"]["bob"]]
     seedt = [r["seed_ms_after_last_report"] for r in reports if r["seed_ms_after_last_report"] is not None]
     exitt = [r["seed_ms_after_last_child_exit"] for r in reports if r["seed_ms_after_last_child_exit"] is not None]
-    mem = {n: max((r["results"][n].get("gate_maxrss_kb", 0) for r in reports if n in r["results"]), default=0)
-           for n in ROLES}
-    cmem = {n: max((r["results"][n].get("child_maxrss_kb", 0) for r in reports if n in r["results"]), default=0)
-            for n in ROLES}
+    def peak(n: str, key: str) -> int:
+        return max((r["results"][n].get(key) or 0 for r in reports if n in r["results"]), default=0)
+
+    mem = {n: peak(n, "gate_peak_kib") for n in ROLES}
+    cmem = {n: peak(n, "child_peak_kib") for n in HONEST}
+    first_last = {n: [next((r["results"][n].get("gate_rss_kib") for r in reports if n in r["results"]), None),
+                      next((r["results"][n].get("gate_rss_kib") for r in reversed(reports)
+                            if n in r["results"]), None)] for n in ROLES}
     reorder = max((r["commits"].get(n, {}).get("net", {}).get("reorder_peak_bytes", 0)
                    for r in reports for n in HONEST), default=0)
     summary = {
@@ -1748,8 +1767,9 @@ def soak_summary(reports: list[dict], events: list[dict], key_mode: str) -> tupl
         "seed_ms_after_last_report": {"p50": pct(seedt, 0.5), "p95": pct(seedt, 0.95), "max": pct(seedt, 1.0)},
         "seed_ms_after_last_child_exit": {"p50": pct(exitt, 0.5), "p95": pct(exitt, 0.95),
                                           "max": pct(exitt, 1.0)},
-        "gate_maxrss_kib": mem,
-        "storage_child_maxrss_kib": cmem,
+        "gate_peak_kib": mem,
+        "gate_rss_first_last_kib": first_last,
+        "honest_storage_child_peak_kib": cmem,
         "honest_protocol_state_bytes": {"carry": HONEST_CARRY_BYTES, "reorder_buffer_peak": reorder},
     }
     return summary, checks
@@ -1887,8 +1907,10 @@ def render_soak(summary: dict, checks, transport: str) -> str:
         f"p95 {st['p95']} ms, max {st['max']} ms",
         f"  seed release after the last storage child was reaped (wall clock, same host): "
         f"p50 {et['p50']} ms, p95 {et['p95']} ms, max {et['max']} ms",
-        "  receiver memory, peak RSS (KiB): gate " + ", ".join(f"{k} {v:,}" for k, v in s["gate_maxrss_kib"].items() if v)
-        + "; storage child " + ", ".join(f"{k} {v:,}" for k, v in s["storage_child_maxrss_kib"].items() if v),
+        "  receiver memory, peak RSS (KiB): gate " + ", ".join(f"{k} {v:,}" for k, v in s["gate_peak_kib"].items() if v)
+        + "; honest storage child " + ", ".join(f"{k} {v:,}" for k, v in s["honest_storage_child_peak_kib"].items() if v),
+        "  gate RSS first -> last round (KiB): " + ", ".join(
+            f"{k} {a:,} -> {b:,}" for k, (a, b) in s["gate_rss_first_last_kib"].items() if a and b),
         f"  honest protocol state: carry {s['honest_protocol_state_bytes']['carry']:,} B; "
         f"reorder buffer peak {s['honest_protocol_state_bytes']['reorder_buffer_peak']:,} B",
         "",
