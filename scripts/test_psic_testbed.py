@@ -22,6 +22,7 @@ import threading
 import unittest
 from pathlib import Path
 
+import psic_lan_report as lan
 import psic_net as net
 import psic_testbed as tb
 from stratified_extractor import PAD_512, extract_pad, sample_blocks
@@ -572,6 +573,16 @@ class EndToEnd(unittest.TestCase):
             self.assertIsNone(r["alice"])
             self.assertFalse(r["results"]["bob"]["accepted"])
 
+    def test_bad_slot_only_aborts_one_round(self):
+        for transport in ("multicast", "tcp"):
+            with self.subTest(transport=transport):
+                report = self.assert_passes("--scenario", "invalid-slot", "--transport", transport)
+                first, second = (r["results"]["bob"] for r in report["reports"])
+                self.assertEqual(first["reason"], "invalid sampling-key slot")
+                self.assertFalse(first["accepted"])
+                self.assertTrue(second["record_ok"])
+                self.assertEqual(first["pid"], second["pid"])
+
     def test_separately_started_roles(self):
         """The multi-host entry points with per-role credentials, exercised on loopback."""
         with socket.socket() as s:
@@ -585,6 +596,7 @@ class EndToEnd(unittest.TestCase):
             keys = str(Path(d) / "sampling.keys")
             c = subprocess.Popen(py + ["coordinator", "--listen", coord, "--rounds", "2", "--group", group,
                                        "--creds", str(Path(d) / "creds-coordinator.json"),
+                                       "--trial-metadata", "--json", str(Path(d) / "run.json"),
                                        "--disclose-key-file", keys, "--wait", "60"],
                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
             roles = [py + ["broadcaster", "--coordinator", coord, "--creds",
@@ -597,11 +609,19 @@ class EndToEnd(unittest.TestCase):
                                "--coordinator", coord])
             roles.append(py + ["participant", "--role", "recorder", "--name", "recorder-control",
                                "--strategy", "full", "--coordinator", coord])
-            procs = [subprocess.Popen(cmd) for cmd in roles]
+            procs = [subprocess.Popen(cmd + ["--trial-metadata"]) for cmd in roles]
             out, err = c.communicate(timeout=300)
             for p in procs:
                 p.wait(timeout=60)
-        self.assertEqual(c.returncode, 0, out + err)
+            self.assertEqual(c.returncode, 0, out + err)
+            evidence = json.loads(Path(d, "run.json").read_text())
+            journals = {role: tb.read_journal(Path(d, f"{role}.events")) for role in ("alice", "bob")}
+            summary = lan.build_report(evidence, journals, "rehearsal")
+            self.assertTrue(summary["passed"], summary["checks"])
+            self.assertIsNone(evidence["reports"][0]["seed_ms_after_last_child_exit"])
+            self.assertFalse(lan.build_report(evidence, journals, "physical-lan")["passed"])
+            journals["bob"][0]["seed"] = "00" * 32
+            self.assertFalse(lan.build_report(evidence, journals, "rehearsal")["checks"]["bob_journal"])
         self.assertIn("Bob recovered the fixed record in every round  (2/2 rounds)", out)
 
     def test_short_soak(self):

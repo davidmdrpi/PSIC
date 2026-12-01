@@ -275,8 +275,8 @@ sudo scripts/netns_lab.sh 3                          # every role on its own net
   HMAC-authenticated datagrams.
 * **Authentication.** The public seed is an authenticated beacon, and the
   ciphertext is authenticated end to end from Alice to Bob, binding the
-  profile, round id, seed digest, ciphertext, sampling-key slot, epoch and use mode. The credentials are independent of
-  the sampling key.
+  profile, round id, seed digest, ciphertext, sampling-key slot, epoch and
+  use mode. The credentials are independent of the sampling key.
 * **Storage accounting.** Each run reports exactly what each participant
   carried across the storage deadline. The bounded recorder is capped at
   6,250 bytes. A full-recording control must reconstruct the pad after a
@@ -288,6 +288,8 @@ sudo scripts/netns_lab.sh 3                          # every role on its own net
   that drops, duplicates, tampers with, reorders and replays messages, and it
   kills and restarts the receivers. It checks for zero corrupted or duplicate
   accepted records.
+
+The [physical LAN trial](docs/TESTBED.md#physical-lan-trial) includes the six-role runbook and offline journal verifier.
 
 It is a lab harness. The 2^-128 bound comes from the Lean proof, not from the
 testbed, and the 125,000-byte broadcast is small enough for anyone to archive
