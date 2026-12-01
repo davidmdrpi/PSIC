@@ -125,6 +125,14 @@ trust.
   it. The short-key extractor itself is open: see
   [`docs/KEY_EXPANSION.md`](docs/KEY_EXPANSION.md), which also explains why
   the Fourier method cannot certify a key shorter than the output.
+* `LeftoverHash` (**leftover hash lemma**): for any two-universal family
+  and any nonnegative weights `q` (sub-probability masses allowed),
+  `Σ_z Σ_v (q_z(v) − a/L)² ≤ |Z| Σ q²` (`lhl_sq`), its L1 form
+  `(Σ_z Σ_v |q_z(v) − a/L|)² ≤ |Z|² L Σ q²` (`lhl_l1`), the flat-source
+  extractor bound `(real − ideal)² ≤ L/|A|` (`lhl_flat`), and the
+  `KeyExpansion.Extracts` form (`lhl_extracts`). Two-universal families
+  proved: all linear maps (`linear_universal`) and **Toeplitz matrices**
+  (`toeplitz_universal`, exact collision count `|Z|/2^ℓ`).
 * `Walsh.bent_flat` and `Walsh.parity_spike`: small Fourier spectra,
   checked by the kernel, showing the difference between a linear function
   (one spike that Fourier methods find) and a bent function (flat).
@@ -195,8 +203,9 @@ adversary that has proved RH and solved the dihedral HSP.
    long pad, needs a **local extractor**: one sampled key set and a
    seeded extractor producing many bits (Vadhan 2004). **Started:** the
    leakage lemma and the reduction from BSM to any strong extractor are
-   proved (`KeyExpansion`). Milestones M1–M4 (min-entropy sources,
-   averaging samplers, the sampling lemma, the leftover hash lemma) are in
+   proved (`KeyExpansion`), and so is the leftover hash lemma with
+   Toeplitz universality (`LeftoverHash`, milestone M4). M1–M3 (min-entropy
+   sources, averaging samplers, the sampling lemma) are in
    [`docs/KEY_EXPANSION.md`](docs/KEY_EXPANSION.md). Key expansion is not
    claimed until a short-key extractor is proved to satisfy `Extracts`.
 3. Merkle puzzles and the Barak–Mahmoody quadratic-gap optimality result

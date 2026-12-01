@@ -12,7 +12,9 @@ secure against an adversary who stores `s < N` bits of an `N`-bit broadcast
 | Multi-bit, independent key per bit | Proved. The key is longer than the message | `BoundedStorageMulti` |
 | Leakage lemma (min-entropy after storage) | Proved | `KeyExpansion.card_small_fibres` |
 | BSM security from **any** strong extractor for flat sources | Proved | `KeyExpansion.bsm_of_extractor`, `bsm_of_extractor_params` |
-| A short-key locally computable extractor | **Open**: milestones M1–M4 below | — |
+| Leftover hash lemma (collision, L1, flat-source and `Extracts` forms) | Proved | `LeftoverHash.lhl_sq`, `lhl_l1`, `lhl_flat`, `lhl_extracts` |
+| Two-universality of linear maps and of Toeplitz matrices | Proved | `LeftoverHash.linear_universal`, `toeplitz_universal` |
+| A short-key locally computable extractor | **Open**: M1–M3 below. A candidate with a written proof is in draft PR #2 | — |
 
 ## Why the existing Fourier method cannot reach it
 
@@ -60,9 +62,11 @@ If `(κ, z) ↦ Ext(R|_{T(κ)}, z)` satisfies `Extracts τ ε` for
 * **M3. Sampling lemma** (Nisan–Zuckerman; Vadhan, Lemma 4). If `X` has
   min-entropy rate `δ`, then for most samples `X|_T` is close to having
   min-entropy rate about `δ − θ`.
-* **M4. Extractor on the sample.** The leftover hash lemma with a public
-  Toeplitz seed (simple; the seed is public, so it costs no key) proved as
-  `Extracts`. Then compose M3 and M4 into `Extracts` for the local scheme.
+* **M4. Extractor on the sample. Done** (`PSIC/LeftoverHash.lean`). This
+  is the leftover hash lemma for sub-probability weights, which is the form
+  needed when hashing only the "good" mass, together with two-universality
+  of Toeplitz matrices. What remains is to compose M3 and M4 into `Extracts`
+  for a local scheme.
 
 Only M2 with a short-seed sampler gives real expansion. With uniform
 `t`-subsets, M1–M4 give a correct multi-bit scheme with a public seed
