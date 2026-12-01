@@ -117,6 +117,14 @@ trust.
   distinguisher has advantage `≤ ℓ · 2^{-t}` on every pair of messages. The
   proof is a hybrid argument: each step is a one-bit game whose adversary
   also stores the other `ℓ` pads (`step_eq`).
+* `KeyExpansion.bsm_of_extractor` (**key expansion, reduction step**):
+  the leakage lemma (`card_small_fibres`: storing `s` bits leaves
+  min-entropy `≥ N − s − log₂(1/δ)` except with probability `δ`), and BSM
+  security `≤ 2(ε + δ)` from **any** strong extractor for flat sources. The
+  key is secret during the broadcast; the seed is public and chosen after
+  it. The short-key extractor itself is open: see
+  [`docs/KEY_EXPANSION.md`](docs/KEY_EXPANSION.md), which also explains why
+  the Fourier method cannot certify a key shorter than the output.
 * `Walsh.bent_flat` and `Walsh.parity_spike`: small Fourier spectra,
   checked by the kernel, showing the difference between a linear function
   (one spike that Fourier methods find) and a bent function (flat).
@@ -185,8 +193,12 @@ adversary that has proved RH and solved the dihedral HSP.
    key that is drawn once and kept, against an adversary who cannot store
    the broadcast. The practical point of BSM, a short key expanded into a
    long pad, needs a **local extractor**: one sampled key set and a
-   seeded extractor producing many bits (Vadhan 2004). That is the next
-   step, and key expansion is not claimed until it is proved.
+   seeded extractor producing many bits (Vadhan 2004). **Started:** the
+   leakage lemma and the reduction from BSM to any strong extractor are
+   proved (`KeyExpansion`). Milestones M1–M4 (min-entropy sources,
+   averaging samplers, the sampling lemma, the leftover hash lemma) are in
+   [`docs/KEY_EXPANSION.md`](docs/KEY_EXPANSION.md). Key expansion is not
+   claimed until a short-key extractor is proved to satisfy `Extracts`.
 3. Merkle puzzles and the Barak–Mahmoody quadratic-gap optimality result
    in the random-oracle model.
 4. Information-theoretic MACs (Wegman–Carter) with universal hashing.
