@@ -916,11 +916,14 @@ def participant_round(ctrl: Conn, opened: dict, args, keys: list[bytes] | None,
     res = {"type": "RESULT", "round": opened["round"], "name": name, "role": role,
            "status": None, "reason": None, "carried_bytes": 0, "composition": {},
            "alarms": [], "plaintext": None, "ciphertext": None, "pad_inputs": None}
+    if role == "bob":
+        res["acceptances"] = 0
     key = None
     index = opened.get("key_index", 0)
-    one_use = opened.get("key_mode", "one-use") == "one-use"
+    key_mode = opened["key_mode"]
+    one_use = key_mode == "one-use"
     if honest:
-        if index >= len(keys):
+        if type(index) is not int or not 0 <= index < len(keys):
             raise SystemExit(f"{name}: the key file has no key #{index}")
         key = keys[index]
     else:
@@ -939,7 +942,7 @@ def participant_round(ctrl: Conn, opened: dict, args, keys: list[bytes] | None,
     if honest:
         child_args.append("--stats")
     child_secrets = {"key": key.hex() if key else None,
-                     "auth": creds["broadcast"].hex() if honest and "broadcast" in creds else None}
+                     "auth": creds["broadcast"].hex() if honest else None}
     g = gate(ctrl, child_args, child_secrets, args.cap,
              lambda: ctrl.send({"type": "JOINED", "round": opened["round"], "name": name}),
              count_side=not honest)
@@ -1008,6 +1011,7 @@ def participant_round(ctrl: Conn, opened: dict, args, keys: list[bytes] | None,
             return
         ledger.consume(*inputs, one_use_key=index if one_use else None)  # before release
         res["plaintext"] = xor(ct, derive_pad(carry.data, seed)).hex()
+        res["acceptances"] += 1
         res["pad_inputs"] = [x.hex() for x in inputs]
         now = time.monotonic()
         res["latency_ms"] = round(1000 * (now - t_seed), 3)  # seed arrival -> accepted
@@ -1035,7 +1039,8 @@ def participant_round(ctrl: Conn, opened: dict, args, keys: list[bytes] | None,
             except (KeyError, ValueError):
                 res["alarms"].append("malformed seed ignored")
                 continue
-            if srid != rid or len(sval) != SEED_BYTES or msg.get("profile") != PROFILE_ID:
+            if (srid != rid or len(sval) != SEED_BYTES or msg.get("profile") != PROFILE_ID
+                    or not net.matches_schedule(msg, index, key_mode)):
                 res["alarms"].append("seed for another round ignored")
                 continue
             if state == "committed":
@@ -1055,6 +1060,7 @@ def participant_round(ctrl: Conn, opened: dict, args, keys: list[bytes] | None,
                     # The broadcast digest stays local: recorders get only the
                     # round id, seed, ciphertext (and key, in tests).
                     out = {"type": "CIPHERTEXT", "profile": PROFILE_ID, "round": rid.hex(),
+                           "key_index": index, "key_mode": key_mode,
                            "seed": inputs[2].hex(), "ciphertext": ct.hex()}
                     ctrl.send(net.seal(out, creds["alice-bob"], "ciphertext alice->bob", net.CT_FIELDS))
                     state = "done"
@@ -1080,7 +1086,8 @@ def participant_round(ctrl: Conn, opened: dict, args, keys: list[bytes] | None,
             if not net.opens(msg, creds.get("alice-bob"), "ciphertext alice->bob", net.CT_FIELDS):
                 res["alarms"].append("ciphertext rejected: bad tag")
                 continue
-            if msg["round"] != rid.hex() or msg.get("profile") != PROFILE_ID:
+            if (msg["round"] != rid.hex() or msg.get("profile") != PROFILE_ID
+                    or not net.matches_schedule(msg, index, key_mode)):
                 res["alarms"].append("authentic ciphertext for another round ignored")
                 continue
             if state == "committed":  # arrived before the seed: hold it
@@ -1104,11 +1111,9 @@ def participant_round(ctrl: Conn, opened: dict, args, keys: list[bytes] | None,
 
 
 def participant_main(args) -> int:
-    ctrl = connect(args.coordinator)
-    ctrl.send({"type": "HELLO", "name": args.name, "role": args.role})
     keys = ledger = None
     args.dupe_slots = set()
-    creds = net.load_creds(args.creds)
+    creds = net.load_creds(args.creds, args.role) if args.role in HONEST else {}
     if args.role in HONEST:
         try:
             keys = load_keys(Path(args.key_file).read_bytes())
@@ -1119,6 +1124,8 @@ def participant_main(args) -> int:
         if any(k in keys for k in creds.values()):
             raise SystemExit("credentials must be independent of the sampling key")
         ledger = Ledger(args.ledger)
+    ctrl = connect(args.coordinator)
+    ctrl.send({"type": "HELLO", "name": args.name, "role": args.role})
     memory: dict[str, dict] = {}  # recorders: what survives across rounds
     try:
         while True:
@@ -1161,12 +1168,9 @@ def _send_datagrams(sock: socket.socket, group: tuple[str, int], dgrams: list[by
 
 
 def broadcaster_main(args) -> int:
+    auth = net.load_creds(args.creds, "broadcaster")["broadcast"]
     ctrl = connect(args.coordinator)
     ctrl.send({"type": "HELLO", "name": "broadcaster", "role": "broadcaster"})
-    creds = net.load_creds(args.creds)
-    auth = creds.get("broadcast")
-    if auth is None:
-        raise SystemExit("the broadcaster needs the 'broadcast' credential")
     mcast = net.multicast_sender(args.iface) if args.iface else None
     last_payload = None
     leak: tuple[threading.Thread, threading.Event] | None = None
@@ -1352,8 +1356,9 @@ class Coordinator:
         for n in names:
             self.send(n, msg)
 
-    def seed_for(self, name: str, round_id: bytes, seed: bytes) -> dict:
-        msg = {"type": "SEED", "profile": PROFILE_ID, "round": round_id.hex(), "seed": seed.hex()}
+    def seed_for(self, name: str, round_id: bytes, seed: bytes, key_index: int) -> dict:
+        msg = {"type": "SEED", "profile": PROFILE_ID, "round": round_id.hex(), "seed": seed.hex(),
+               "key_index": key_index, "key_mode": self.key_mode}
         if name in HONEST:
             msg = net.seal(msg, self.creds[f"beacon-{name}"], f"seed beacon->{name}", net.SEED_FIELDS)
         return msg
@@ -1362,7 +1367,7 @@ class Coordinator:
         self.hooks["kill"](name)
         self.drop(name)
         snap = dict(last or {"name": name, "role": name, "alarms": [], "plaintext": None,
-                             "ciphertext": None, "pad_inputs": None, "carried_bytes": 0,
+                             "ciphertext": None, "pad_inputs": None, "acceptances": 0, "carried_bytes": 0,
                              "composition": {}})
         snap["status"], snap["reason"] = "killed", f"killed {point}"
         results[name] = snap
@@ -1406,7 +1411,7 @@ class Coordinator:
         if plan.seed_fault == "early":  # fault: seed exists while storage is open
             seed = secrets.token_bytes(SEED_BYTES)
             for n in names:
-                self.send(n, self.seed_for(n, rid, seed))
+                self.send(n, self.seed_for(n, rid, seed, plan.key_index))
         commits, commit_ms, joined, arrived = {}, {}, [], {}
         for n in names:
             m = self.peers[n].recv()
@@ -1451,7 +1456,7 @@ class Coordinator:
                 if n not in self.peers:
                     continue
                 seed_round = secrets.token_bytes(ROUND_ID_BYTES) if plan.seed_fault == "wrong-round" else rid
-                msg = self.seed_for(n, seed_round, seed)
+                msg = self.seed_for(n, seed_round, seed, plan.key_index)
                 act = f.get("seed", {}).get(n) if n in HONEST else None
                 actions["seed"][n] = act
                 out = [msg]
@@ -1499,7 +1504,7 @@ class Coordinator:
         if act == "forge":
             forged = {"type": "CIPHERTEXT", "profile": PROFILE_ID, "round": rid.hex(),
                       "seed": sha256(seed or b"").hex(), "ciphertext": secrets.token_hex(PAD_BYTES),
-                      "tag": secrets.token_hex(32)}
+                      "key_index": plan.key_index, "key_mode": self.key_mode, "tag": secrets.token_hex(32)}
             to_bob = [forged] + to_bob
         for m in to_bob:
             self.send("bob", m)
@@ -1523,7 +1528,7 @@ class Coordinator:
                 "key_index": plan.key_index, "seed_fault": plan.seed_fault,
                 "replay_payload": plan.replay_payload, "truncate_payload": plan.truncate_payload,
                 "faults": f, "kill": plan.kill,
-                "actions": actions, "broadcast": sent["broadcast"], "sent_bytes": sent["sent_bytes"],
+                "emissions": len(cts), "actions": actions, "broadcast": sent["broadcast"], "sent_bytes": sent["sent_bytes"],
                 "broadcaster_retained_bytes": sent["retained_bytes"],
                 "seed_sha256": sha256(seed).hex() if seed else None,
                 "seed_source": seed_source, **timing,
@@ -1661,6 +1666,14 @@ def integrity_checks(reports: list[dict], check) -> None:
     """Zero silently corrupted and zero duplicate accepted records, across restarts."""
     rec = RECORD.hex()
     accepted = [r["results"]["bob"] for r in reports if r["results"].get("bob", {}).get("plaintext")]
+    emission_count = sum(r["emissions"] for r in reports)
+    acceptance_count = sum(r["results"]["bob"]["acceptances"] for r in reports)
+    check("exactly one emission per recorded ciphertext",
+          all(r["emissions"] == int(r["alice"] is not None) for r in reports),
+          f"{emission_count} ciphertext emission events")
+    check("exactly one release per accepted record",
+          all(r["results"]["bob"]["acceptances"] == int(r["results"]["bob"]["plaintext"] is not None)
+              for r in reports), f"{acceptance_count} plaintext release events")
     bad = [b for b in accepted if b["plaintext"] != rec]
     check("zero silently corrupted records: every plaintext Bob accepted is the exact record",
           not bad, f"{len(accepted)} accepted, {len(bad)} wrong")
@@ -1799,7 +1812,7 @@ def pct(values: list[float], q: float) -> float | None:
     return round(values[min(len(values) - 1, int(q * len(values)))], 3)
 
 
-def soak_summary(reports: list[dict], events: list[dict], key_mode: str) -> tuple[dict, list]:
+def soak_summary(reports: list[dict], events: list[dict], key_mode: str, *, verify_control: bool) -> tuple[dict, list]:
     checks: list[tuple[str, bool | None, str]] = []
 
     def check(name: str, ok: bool | None, detail: str = "") -> None:
@@ -1812,6 +1825,14 @@ def soak_summary(reports: list[dict], events: list[dict], key_mode: str) -> tupl
     ben_ok = [r for r in ben if r in delivered]
     check("every round with only benign faults delivered the record (liveness)",
           len(ben_ok) == len(ben), f"{len(ben_ok)}/{len(ben)} benign rounds")
+    eligible = [r for r in reports if r["emissions"]]
+    if verify_control:
+        recovered = sum(r["results"].get("recorder-control", {}).get("plaintext") == rec
+                        for r in eligible)
+        check("full recorder recovered every emitted record", bool(eligible) and recovered == len(eligible),
+              f"{recovered}/{len(eligible)} eligible rounds")
+    else:
+        check("full recorder recovered every emitted record", None, "control or disclosure disabled")
     full = evaluate("soak", reports, events, key_mode)
     for name, ok, detail in full:
         if name.startswith(("bounded recorder", "replay probe", "no key reached")):
@@ -2033,7 +2054,7 @@ class LocalLab:
         os.close(fd)
         group = f"{args.group}:{args.port or random.randrange(41000, 49000)}"
         self.coord = Coordinator("127.0.0.1:0", keys, key_mode, disclose=not args.no_disclose,
-                                 creds=net.load_creds(cred_paths["coordinator"]),
+                                 creds=net.load_creds(cred_paths["coordinator"], "coordinator"),
                                  transport=args.transport, group=group)
         self.me = [sys.executable, str(Path(__file__).resolve())]
         self.names = ["alice", "bob", *recorders]
@@ -2140,7 +2161,8 @@ def soak_main(args) -> int:
                           f"{time.monotonic() - t0:.0f} s", file=sys.stderr, flush=True)
         finally:
             lab.close()
-    summary, checks = soak_summary(reports, lab.coord.events, "one-use")
+    summary, checks = soak_summary(reports, lab.coord.events, "one-use",
+                                   verify_control=bool(recorders) and not args.no_disclose)
     summary["wall_seconds"] = round(time.monotonic() - t0, 1)
     summary["fault_seed"] = args.fault_seed
     print(render_soak(summary, checks, args.transport))
@@ -2166,7 +2188,7 @@ def coordinator_main(args) -> int:
         except KeyFileError as e:
             raise SystemExit(f"coordinator: {e}") from None
     coord = Coordinator(args.listen, keys, key_mode, disclose=keys is not None,
-                        creds=net.load_creds(args.creds), transport=args.transport, group=args.group)
+                        creds=net.load_creds(args.creds, "coordinator"), transport=args.transport, group=args.group)
     names = list(ROLES) if not args.no_control else [n for n in ROLES if n != "recorder-control"]
     print(f"coordinator listening on {coord.addr}; waiting for broadcaster and {', '.join(names)}",
           file=sys.stderr)

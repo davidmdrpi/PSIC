@@ -202,20 +202,30 @@ class Authentication(unittest.TestCase):
     def test_seal_binds_every_field_and_direction(self):
         key = secrets.token_bytes(32)
         msg = {"type": "CIPHERTEXT", "profile": 2, "round": "ab" * 16, "seed": "cd" * 32,
-               "ciphertext": "ef" * 64}
+               "key_index": 0, "key_mode": "one-use", "ciphertext": "ef" * 64}
         sealed = net.seal(msg, key, "ciphertext alice->bob", net.CT_FIELDS)
         self.assertTrue(net.opens(sealed, key, "ciphertext alice->bob", net.CT_FIELDS))
         for f in net.CT_FIELDS:
-            altered = dict(sealed, **{f: sealed[f] + 1 if f == "profile" else "00" + sealed[f][2:]})
+            altered = dict(sealed, **{f: sealed[f] + 1 if isinstance(sealed[f], int) else "00" + sealed[f][2:]})
             self.assertFalse(net.opens(altered, key, "ciphertext alice->bob", net.CT_FIELDS), f)
         self.assertFalse(net.opens(sealed, key, "ciphertext bob->alice", net.CT_FIELDS))
         self.assertFalse(net.opens(sealed, secrets.token_bytes(32), "ciphertext alice->bob", net.CT_FIELDS))
         self.assertFalse(net.opens(dict(sealed, tag=None), key, "ciphertext alice->bob", net.CT_FIELDS))
 
+    def test_authentic_message_for_another_sampling_slot(self):
+        fields = {"profile": 2, "round": "00" * 16, "seed": "ab", "key_index": 1, "key_mode": "one-use"}
+        key = secrets.token_bytes(32)
+        for context, bound in (("seed beacon->bob", net.SEED_FIELDS), ("ciphertext alice->bob", net.CT_FIELDS)):
+            msg = net.seal(dict(fields, ciphertext="cd"), key, context, bound)
+            self.assertTrue(net.opens(msg, key, context, bound))
+            self.assertTrue(net.matches_schedule(msg, 1, "one-use"))
+            self.assertFalse(net.matches_schedule(msg, 0, "one-use"))
+            self.assertFalse(net.matches_schedule(msg, 1, "reuse"))
+
     def test_keygen_gives_each_role_only_its_keys(self):
         with tempfile.TemporaryDirectory() as d:
             paths = net.keygen(d)
-            held = {role: set(net.load_creds(p)) for role, p in paths.items()}
+            held = {role: set(net.load_creds(p, role)) for role, p in paths.items()}
             self.assertEqual(held, {"broadcaster": {"broadcast"},
                                     "coordinator": {"beacon-alice", "beacon-bob"},
                                     "alice": {"broadcast", "beacon-alice", "alice-bob"},
@@ -224,6 +234,25 @@ class Authentication(unittest.TestCase):
                 self.assertEqual(stat.S_IMODE(os.stat(p).st_mode), 0o600)
             # The coordinator relays the ciphertext but cannot forge one.
             self.assertNotIn("alice-bob", held["coordinator"])
+
+
+    def test_credential_validation(self):
+        with tempfile.TemporaryDirectory() as d:
+            paths = net.keygen(d)
+            path = paths["bob"]
+            original = json.loads(path.read_text())
+            with self.assertRaises(ValueError):
+                net.load_creds(path, "alice")
+            for value in (None, "00", "not hex"):
+                with self.subTest(value=value):
+                    data = dict(original, keys=dict(original["keys"]))
+                    if value is None:
+                        del data["keys"]["broadcast"]
+                    else:
+                        data["keys"]["broadcast"] = value
+                    path.write_text(json.dumps(data))
+                    with self.assertRaises(ValueError):
+                        net.load_creds(path, "bob")
 
 
 class LedgerTests(unittest.TestCase):
@@ -335,7 +364,9 @@ class KeySchedule(unittest.TestCase):
                     "commits": {"recorder-bounded": {"carried_bytes": 6217, "status": "committed"},
                                 "alice": {"status": "aborted"}, "bob": {"status": "aborted"}},
                     "results": {"recorder-bounded": {"replay_probe": "none", "recovery": "untested"}},
-                    "alice": None} for i, k in enumerate(key_indices)]
+                    "alice": None, "emissions": 0} for i, k in enumerate(key_indices)]
+        for report in reports:
+            report["results"]["bob"] = {"acceptances": 0, "plaintext": None}
         checks = dict((n, ok) for n, ok, _ in tb.evaluate("x", reports, self.events(order), key_mode))
         return checks["no key reached the bounded recorder before its last storage commitment under that key"]
 
@@ -525,6 +556,18 @@ class EndToEnd(unittest.TestCase):
         self.assertGreater(summary["aborted"], 0)
         self.assertGreater(summary["kills"], 0)
         self.assertLessEqual(summary["honest_protocol_state_bytes"]["reorder_buffer_peak"], 17 * net.DG_PAYLOAD)
+        # A final snapshot alone cannot distinguish one release from two.
+        rows = report["reports"]
+        delivered = next(r for r in rows if r["results"]["bob"]["plaintext"])
+        delivered["results"]["bob"]["acceptances"] += 1
+        delivered["emissions"] += 1
+        del delivered["results"]["recorder-control"]
+        _, checks = tb.soak_summary(rows, [], "one-use", verify_control=True)
+        failed = {name for name, ok, _ in checks if ok is False}
+        self.assertIn("exactly one release per accepted record", failed)
+        self.assertIn("exactly one emission per recorded ciphertext", failed)
+        self.assertIn("full recorder recovered every emitted record", failed)
+
 
 
 @unittest.skipUnless(hasattr(os, "geteuid") and os.geteuid() == 0 and shutil.which("ip"),

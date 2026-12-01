@@ -66,11 +66,20 @@ def keygen(directory: str | Path) -> dict[str, Path]:
     return paths
 
 
-def load_creds(path: str | Path | None) -> dict[str, bytes]:
-    if path is None:
-        return {}
+def load_creds(path: str | Path, role: str) -> dict[str, bytes]:
+    """Check the credential file against the role before starting a session."""
     data = json.loads(Path(path).read_text())
-    return {link: bytes.fromhex(k) for link, k in data["keys"].items()}
+    expected = {link for link, roles in LINKS.items() if role in roles}
+    if (role not in CRED_ROLES or not isinstance(data, dict) or data.get("role") != role
+            or not isinstance(data.get("keys"), dict) or set(data["keys"]) != expected):
+        raise ValueError(f"invalid credential set for {role}")
+    try:
+        keys = {link: bytes.fromhex(value) for link, value in data["keys"].items()}
+    except (TypeError, ValueError):
+        raise ValueError(f"invalid credential encoding for {role}") from None
+    if any(len(key) != 32 for key in keys.values()) or len(set(keys.values())) != len(keys):
+        raise ValueError(f"{role} requires distinct 32-byte credentials")
+    return keys
 
 
 # --------------------------------------------------------------------------
@@ -93,8 +102,13 @@ def verify(key: bytes | None, context: str, fields: dict, claimed: str | None) -
     return hmac.compare_digest(tag(key, context, fields), claimed)
 
 
-SEED_FIELDS = ("profile", "round", "seed")
-CT_FIELDS = ("profile", "round", "seed", "ciphertext")  # "seed" is the seed's SHA-256
+SEED_FIELDS = ("profile", "round", "key_index", "key_mode", "seed")
+CT_FIELDS = (*SEED_FIELDS, "ciphertext")  # "seed" is the seed's SHA-256
+
+
+def matches_schedule(msg: dict, index: int, mode: str) -> bool:
+    """Compare the signed key selection with the receiver's local commitment."""
+    return type(msg.get("key_index")) is int and msg["key_index"] == index and msg.get("key_mode") == mode
 
 
 def seal(msg: dict, key: bytes, context: str, fields: tuple[str, ...]) -> dict:
