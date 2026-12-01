@@ -122,9 +122,11 @@ trust.
   min-entropy `≥ N − s − log₂(1/δ)` except with probability `δ`), and BSM
   security `≤ 2(ε + δ)` from **any** strong extractor for flat sources. The
   key is secret during the broadcast; the seed is public and chosen after
-  it. The short-key extractor itself is open: see
-  [`docs/KEY_EXPANSION.md`](docs/KEY_EXPANSION.md), which also explains why
-  the Fourier method cannot certify a key shorter than the output.
+  it. The stratified construction instantiates this reduction in
+  `StratifiedKey.stratified_bsm`, and `KeyReuse.stratified_reuse` extends it
+  to fresh broadcasts. [`docs/KEY_EXPANSION.md`](docs/KEY_EXPANSION.md)
+  explains why the Fourier method alone cannot certify a key shorter than
+  the output.
 * `LeftoverHash` (**leftover hash lemma**): for any two-universal family
   and any nonnegative weights `q` (sub-probability masses allowed),
   `Σ_z Σ_v (q_z(v) − a/L)² ≤ |Z| Σ q²` (`lhl_sq`), its L1 form
@@ -145,6 +147,17 @@ trust.
   (`ext_extracts`). One use, classical storage game. Worked proof:
   [`docs/STRATIFIED_EXTRACTOR.md`](docs/STRATIFIED_EXTRACTOR.md); runnable
   reference: `scripts/stratified_extractor.py`.
+* `KeyReuse.stratified_reuse` (**bounded key reuse**): the same 200-bit key
+  encrypts a sequence of `T` messages across `T` fresh broadcasts, each
+  with its own late public seed. The adversary's memory (at most 50,000
+  bits) carries over between rounds. Each round's storage may adapt to
+  every earlier seed and ciphertext, and the key is disclosed after the
+  last storage. Any two message sequences are distinguished with
+  advantage `≤ T · 2^{-128}`, so `2^{-108}` at `T = 2^20`. The general form
+  (`reuse_advantage_le`) gives `2T(ε + |σ|τ/2^N)` for any extractor satisfying
+  `ExtractsQ`. The proof uses hybrids that replace pads by uniform ones
+  front to back. Known plaintext is covered. Messages chosen adaptively
+  after seeing earlier ciphertexts are not yet covered.
 * `Walsh.bent_flat` and `Walsh.parity_spike`: small Fourier spectra,
   checked by the kernel, showing the difference between a linear function
   (one spike that Fourier methods find) and a bent function (flat).
@@ -223,7 +236,8 @@ KEM over distinct families.
    Toeplitz universality (`LeftoverHash`). **Key expansion is now proved**
    for draft PR #2's stratified block sampler (`StratifiedKey`): 200
    secret bits protect a 256-bit message at 5% storage with advantage
-   `≤ 2^{-128}`, for one use. Open: reuse across broadcasts, longer
+   `≤ 2^{-128}` per use, and **reuse across `T` fresh broadcasts costs
+   `T · 2^{-128}`** (`KeyReuse`). Open: adaptively chosen messages, longer
    pads per key, and the general averaging-sampler route in
    [`docs/KEY_EXPANSION.md`](docs/KEY_EXPANSION.md).
 3. Merkle puzzles and the Barak–Mahmoody quadratic-gap optimality result

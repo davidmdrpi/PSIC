@@ -130,7 +130,8 @@ pre-shared key exists. In short:
   layer. That means one-time pads, or bounded-storage encryption with the
   proved parameters (`PSIC/Hypercontractivity.lean`, `PSIC/StratifiedKey.lean`:
   a 200-bit key gives a 256-bit pad, advantage `≤ 2^{-128}` against 50,000
-  stored bits of a million-bit broadcast, one use).
+  stored bits of a million-bit broadcast per use; reusing the key over `T`
+  fresh broadcasts costs `T · 2^{-128}`, see `PSIC/KeyReuse.lean`).
 * **Otherwise:** a hybrid KEM over distinct families, without cyclotomic
   structure, combined through a KDF, plus hash-based signatures. See the
   portfolio document.

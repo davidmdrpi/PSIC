@@ -57,11 +57,11 @@ theorem choose_le_two_pow (n k : ℕ) (hk : k ≤ n) : n.choose k ≤ 2 ^ n := b
 /-- The extractor: Toeplitz hash (256 output bits) of the keyed sample. -/
 abbrev Ext := ext addr 256
 
-/-- **The PR's `FlatSourceGuarantee`.** -/
-theorem stratified_extracts :
-    PSIC.KeyExpansion.Extracts (κ := Fin 40 → Fin 32) (Z := Str (40 * 768 + 256 - 1))
+/-- **The PR's `FlatSourceGuarantee`**, against `[0,1]`-valued tests. -/
+theorem stratified_extractsQ :
+    PSIC.KeyExpansion.ExtractsQ (κ := Fin 40 → Fin 32) (Z := Str (40 * 768 + 256 - 1))
       Ext (2 ^ 949870) (1 / 2 ^ 130) := by
-  refine ext_extracts addr 256 272 108 (by norm_num) (by norm_num)
+  refine ext_extractsQ addr 256 272 108 (by norm_num) (by norm_num)
     (2 ^ 16960) ((2 ^ 272) ^ 108 * (2 ^ 768) ^ 1172) ?hF ?hG (2 ^ 949870)
     (1 / 2 ^ 2158) (1 / 2 ^ 138) (1 / 2 ^ 130) ?hp₁ (by positivity) (by positivity) ?ht ?hε
   case hF =>
@@ -90,6 +90,12 @@ theorem stratified_extracts :
     norm_num
   case hε =>
     norm_num
+
+/-- **The PR's `FlatSourceGuarantee`** (Boolean distinguishers). -/
+theorem stratified_extracts :
+    PSIC.KeyExpansion.Extracts (κ := Fin 40 → Fin 32) (Z := Str (40 * 768 + 256 - 1))
+      Ext (2 ^ 949870) (1 / 2 ^ 130) :=
+  stratified_extractsQ.extracts
 
 /-- **Key expansion, end to end.** A 200-bit secret key encrypts a 256-bit
 message. Against any adversary that stores at most 50,000 bits of the
