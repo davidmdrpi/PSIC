@@ -134,7 +134,7 @@ The carry is the child process's stdout. The only other output is the one-byte j
 Three mechanisms show that the accounting has teeth:
 
 * **Control.** After disclosure, the full recorder reconstructs the record in every round. The protocol therefore depends on the storage assumption.
-* **Replay probe.** After every deadline, every recorder listens for the broadcast again. A pass needs an explicit "nothing fetchable" every round.
+* **Replay probe.** After every deadline, every recorder listens for the broadcast again. The probe joins at an arbitrary point and may land mid-repetition, so it gets an unbounded reorder window. The 16-datagram limit exists to protect honest receivers' memory, not the adversary's. A pass needs an explicit "nothing fetchable" every round.
 * **Leak detection.** `--scenario leak-replay` makes the broadcaster keep re-multicasting the broadcast after the deadline. The probe reports `HARNESS LEAK`, and the run exits non-zero, with or without key disclosure.
 
 Without disclosure (`--no-disclose`), recovery is reported as `SKIP (untested)`. Nothing is sandboxed: a malicious storage child could write to disk, and Python cannot zeroize memory. The single-channel argument assumes the child is the code under test, as it is in the lab.

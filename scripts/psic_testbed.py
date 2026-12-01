@@ -859,8 +859,18 @@ ABORT_REASONS = {
 }
 
 
-def try_replay(opened: dict, iface: str, rid: bytes, listen: float = 0.1) -> bytes | None:
-    """What a recorder can still fetch after the deadline. Should be nothing."""
+def probe_phase(recv: Callable[[float], bytes | None], rid: bytes, listen: float) -> StorageOutcome:
+    """Collect one complete copy of round `rid` from whatever arrives, in any order."""
+    return datagram_storage_phase(recv, rid, "full", window=listen, idle=listen, reorder_window=DATAGRAMS)
+
+
+def try_replay(opened: dict, iface: str, rid: bytes, listen: float = 0.15) -> bytes | None:
+    """What a recorder can still fetch after the deadline. Should be nothing.
+
+    The probe is the adversary's best effort: it may join in the middle of a
+    repeated broadcast, so it gets an unbounded reorder window (the 16-datagram
+    limit protects honest receivers' memory, not the adversary's).
+    """
     if opened["transport"] == "multicast":
         try:
             sock = net.multicast_receiver(opened["group"], iface)
@@ -874,7 +884,7 @@ def try_replay(opened: dict, iface: str, rid: bytes, listen: float = 0.1) -> byt
             except OSError:
                 return None
 
-        out = datagram_storage_phase(recv, rid, "full", window=listen, idle=listen)
+        out = probe_phase(recv, rid, listen)
         sock.close()
     else:
         try:

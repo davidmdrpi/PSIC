@@ -192,6 +192,16 @@ class Datagrams(unittest.TestCase):
                         (self.receive(dgrams, key=k) for k in (tb.vector_key(), secrets.token_bytes(24)))}
             self.assertEqual(statuses, {("incomplete", b"")})
 
+    def test_replay_probe_joins_mid_burst(self):
+        """A leak repeats the broadcast; the probe may join halfway through a repetition."""
+        stream = self.dgrams[50:] + self.dgrams + self.dgrams  # joined at datagram 50
+        bounded = self.receive(stream, reorder_window=16)  # an honest receiver's window
+        self.assertEqual((bounded.status, bounded.stats["gap_abort"]), ("incomplete", 1))
+        it = iter(stream)
+        probe = tb.probe_phase(lambda timeout: next(it, None), self.rid, 0.2)
+        self.assertEqual(probe.status, "complete")
+        self.assertEqual(tb.parse_carry(probe.carry).data, self.payload)
+
     def test_equivocation(self):
         other = net.make_datagrams(tb.PROFILE_ID, self.rid, bytes(len(self.payload)), self.auth)
         mixed = self.dgrams[:2] + [self.dgrams[3], other[3]] + [self.dgrams[2]] + self.dgrams[4:]
