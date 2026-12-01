@@ -277,7 +277,7 @@ must reconstruct the pad after a test-only key disclosure. The disclosure
 follows the theorem being exercised: one-use trials (`stratified_bsm`) get an
 independent key per round, disclosed after that round's commitments. Key reuse
 (`stratified_reuse`) discloses its one key only after the final commitment.
-Recorders never receive the broadcast digest. Fault scenarios
+No protocol message carries the broadcast digest. The harness's own telemetry, which includes the digest and Bob's plaintext, is assumed private to the lab. Fault scenarios
 cover early, wrong-round and duplicate seeds, replay and restart, and loss and
 truncation. It is a lab harness without message authentication. The
 2^-128 bound comes from the Lean proof, not from the testbed, and the

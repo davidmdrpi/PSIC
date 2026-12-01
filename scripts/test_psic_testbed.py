@@ -13,6 +13,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 
@@ -21,6 +22,7 @@ from stratified_extractor import PAD_512, extract_pad, sample_blocks
 
 HERE = Path(__file__).resolve().parent
 SCRIPT = HERE / "psic_testbed.py"
+COORD_EXTRA: list[str] = []  # extra coordinator arguments (none needed on this branch)
 
 
 def reader(data: bytes, cut: int | None = None):
@@ -154,6 +156,73 @@ class LedgerTests(unittest.TestCase):
             after.close()
 
 
+class KeyFiles(unittest.TestCase):
+    """Externally provisioned keys: whole entries, distinct one-use slots."""
+
+    def test_loader(self):
+        a, b = secrets.token_bytes(24), secrets.token_bytes(24)
+        self.assertEqual(tb.load_keys(a + b, one_use_slots=2), [a, b])
+        for bad in (b"", a[:23], a + b[:5]):
+            with self.assertRaises(tb.KeyFileError):
+                tb.load_keys(bad)
+        with self.assertRaises(tb.KeyFileError):
+            tb.load_keys(a, one_use_slots=2)  # too few slots
+        with self.assertRaises(tb.KeyFileError) as cm:
+            tb.load_keys(a + b + a, one_use_slots=3)
+        self.assertIn("[0, 2]", str(cm.exception))
+        self.assertNotIn(a.hex(), str(cm.exception))  # no key material in errors
+        self.assertEqual(len(tb.load_keys(a + b + a, one_use_slots=2)), 3)  # only selected slots
+        self.assertEqual(tb.load_keys(a + a), [a, a])  # reuse mode: one key, no distinctness rule
+        self.assertEqual(tb.duplicate_slots([a, b, a, b, secrets.token_bytes(24)]), {0, 1, 2, 3})
+
+    def test_coordinator_rejects_duplicate_slots_before_any_round(self):
+        with tempfile.TemporaryDirectory() as d:
+            a = secrets.token_bytes(24)
+            keys = Path(d) / "keys"
+            keys.write_bytes(a + a)
+            proc = subprocess.run([sys.executable, str(SCRIPT), "coordinator", "--listen", "127.0.0.1:0",
+                                   "--rounds", "2", "--disclose-key-file", str(keys), "--wait", "5"]
+                                  + COORD_EXTRA, capture_output=True, text=True, timeout=60)
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("one-use key slots [0, 1] hold duplicate values", proc.stderr)
+            self.assertNotIn("listening", proc.stderr)  # refused before opening anything
+
+    def test_ledger_remembers_one_use_keys(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "bob.ledger"
+            first = tb.Ledger(path)
+            first.consume(*(secrets.token_bytes(n) for n in (16, 32, 32)), one_use_key=3)
+            first.close()
+            again = tb.Ledger(path)
+            self.assertEqual(again.conflict(one_use_key=3), "one-use key already used")
+            self.assertIsNone(again.conflict(one_use_key=4))
+            again.close()
+
+
+class Framing(unittest.TestCase):
+    """Final results for a long reuse run exceed one message; they are batched."""
+
+    def test_ten_thousand_final_rows(self):
+        rows = {str(i): {"held_blocks": 48, "via_replay": False, "plaintext": tb.RECORD.hex()}
+                for i in range(10_000)}
+        a, b = socket.socketpair()
+        sender, receiver = tb.Conn(a), tb.Conn(b)
+        with self.assertRaises(ValueError):
+            sender.send({"type": "FINAL", "rounds": rows})  # one message would be ~1.9 MB
+        sizes = [len(json.dumps({"type": "FINAL_PART", "name": "r", "rounds": dict(part)},
+                                separators=(",", ":"))) for part in tb.batches(list(rows.items()))]
+        self.assertGreater(len(sizes), 1)
+        self.assertLessEqual(max(sizes), tb.MAX_MESSAGE)
+        got = {}
+        t = threading.Thread(target=lambda: got.update(tb.recv_final(receiver)))
+        t.start()
+        tb.send_final(sender, "recorder-control", rows)
+        t.join(timeout=30)
+        self.assertEqual(got, rows)
+        a.close()
+        b.close()
+
+
 class KeySchedule(unittest.TestCase):
     """The event-order check rejects a key disclosed before a commitment under it."""
 
@@ -269,6 +338,44 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(proc.returncode, 1)
         failed = [c["name"] for c in report["checks"] if c["ok"] is False]
         self.assertEqual(failed, ["replay probe after each deadline found no replayable broadcast"])
+
+    @staticmethod
+    def role_cmds(py, coord, d, key, control=True):
+        roles = [py + ["broadcaster", "--coordinator", coord, "--bind", "127.0.0.1", "--advertise", "127.0.0.1"]]
+        for name in ("alice", "bob"):
+            roles.append(py + ["participant", "--role", name, "--coordinator", coord,
+                               "--key-file", str(key), "--ledger", str(Path(d) / name)])
+        roles.append(py + ["participant", "--role", "recorder", "--name", "recorder-bounded", "--coordinator", coord])
+        if control:
+            roles.append(py + ["participant", "--role", "recorder", "--name", "recorder-control",
+                               "--strategy", "full", "--coordinator", coord])
+        return roles
+
+    def test_participants_refuse_duplicate_one_use_slots(self):
+        """Without a key file at the coordinator, Alice and Bob enforce distinct one-use keys."""
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        coord = f"127.0.0.1:{port}"
+        with tempfile.TemporaryDirectory() as d:
+            key = Path(d) / "k"
+            a = secrets.token_bytes(24)
+            key.write_bytes(a + a)  # two one-use slots, one value
+            py = [sys.executable, str(SCRIPT)]
+            out = Path(d) / "r.json"
+            c = subprocess.Popen(py + ["coordinator", "--listen", coord, "--rounds", "2", "--wait", "60",
+                                       "--no-control", "--json", str(out)] + COORD_EXTRA,
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            procs = [subprocess.Popen(cmd) for cmd in self.role_cmds(py, coord, d, key, control=False)]
+            c.communicate(timeout=300)
+            for p in procs:
+                p.wait(timeout=60)
+            report = json.loads(out.read_text())
+        for r in report["reports"]:
+            for n in ("alice", "bob"):
+                self.assertEqual(r["commits"][n]["reason"], "one-use key slot duplicates another slot")
+            self.assertIsNone(r["alice"])
+            self.assertIsNone(r["results"]["bob"]["plaintext"])
 
     def test_separately_started_roles(self):
         """The multi-host entry points, exercised on loopback."""
