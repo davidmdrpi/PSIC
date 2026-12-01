@@ -163,6 +163,12 @@ trust.
   `ExtractsQ`. The proof uses hybrids that replace pads by uniform ones
   front to back. Known plaintext is covered. Messages chosen adaptively
   after seeing earlier ciphertexts are not yet covered.
+* **One-use quantum storage (written proof and integer checks).** Lean
+  formalization remains open. The dimension bound gives message-pair
+  advantage `≤ 2^-128` at 30,208 qubits for the 256-bit pad and 48,384
+  qubits for the 512-bit pad. A 133-byte block variant reaches 50,000
+  qubits. The proof, finite checks, and open original-layout target are in
+  [Quantum storage](docs/QUANTUM_STORAGE.md).
 * `Walsh.bent_flat` and `Walsh.parity_spike`: small Fourier spectra,
   checked by the kernel, showing the difference between a linear function
   (one spike that Fourier methods find) and a bent function (flat).
