@@ -81,11 +81,26 @@ The key-disclosure schedule must match the theorem being exercised:
 | `one-use` (default; always in `soak`) | an independent 24-byte key per round | right after that round's commitments | independent trials of `stratified_bsm` |
 | `reuse` (forced for `--vectors` and the replay scenarios) | one key for every round | only after the final round's commitments | `stratified_reuse`, where the key is disclosed after the last storage |
 
+**Provisioned keys are validated.** A key file must hold whole 24-byte entries. For one-use runs, the standalone coordinator refuses, before any round opens, a file whose one-use slots repeat a value. Alice and Bob refuse at commit a one-use round whose slot value appears in another slot, or whose slot their ledger has already used. They do this even when the coordinator has no key file. Errors name slot indices, never key material.
+
 The coordinator logs every commit and disclosure. The check *no key reached the bounded recorder before its last storage commitment under that key* fails if any disclosure precedes a bounded commitment under the same key. A unit test shows it rejects a one-key-per-run schedule with per-round disclosure.
 
 ### What the recorders receive after commitment
 
-Recorders receive only the round id, the seed, the ciphertext and its tag, and in tests the key. This matches the distinguisher's inputs in the theorems. **The broadcast digest never goes on the wire.** Alice and Bob keep it in their local ledgers, and the coordinator learns it from the broadcaster for its own report only.
+Recorders receive only the round id (public header data), the seed, the ciphertext and its tag and, in tests, the key. This matches the distinguisher's inputs in the theorems: the bounded state, the key, and the seed–ciphertext transcript. **No protocol message carries the broadcast digest.** Alice and Bob keep it in their local ledgers, and Bob binds the ciphertext to the round id and seed digest alone. Anything a recorder wants from the broadcast, digest included, has to come out of its own 6,250 bytes.
+
+### Harness telemetry is assumed private
+
+The harness also runs lab-plane control connections between the coordinator and every role, and the theorem comparison assumes **no recorder can observe them**. After storage closes they carry:
+
+| Message | Carries | Why it must stay away from recorders |
+|---|---|---|
+| broadcaster `SENT` | the broadcast digest | 32 bytes of side information about the broadcast, free of the storage cap |
+| Alice's and Bob's `RESULT` (`pad_inputs`) | the broadcast digest | as above |
+| Bob's `RESULT` | the recovered plaintext | it is the test oracle, and would hand over the record outright |
+| every `COMMIT` | status, carry size, reception counts, timing | key-independent, but there is no reason to expose it |
+
+Authentication alone would not help, because it leaves the contents readable. In the single-host runs these connections are loopback TCP sockets between processes the harness owns, and a recorder process never holds them. In `netns_lab.sh` they are unicast TCP across the shared bridge. A learning bridge forwards them only to their endpoints, but a recorder that captures on a flooding or mirrored port would see them. That is acceptable for an emulation, not for a test that relies on it. For a shared-link test, carry this telemetry on an isolated or confidential channel (a separate management network or a VPN), or turn it off. Otherwise the digest's disclosure has to be accounted for in the bound, and the plaintext oracle invalidates the run.
 
 ### Wire formats
 
@@ -101,7 +116,7 @@ The carry is the child process's stdout. The only other output is the one-byte j
 | Participant | Carried across the deadline | Composition |
 |---|---:|---|
 | broadcaster | 0 B | payload dropped after sending (live mode) |
-| coordinator | 32 B | broadcast digest (harness only, never sent) |
+| coordinator | 32 B | broadcast digest (harness telemetry, never sent to a participant) |
 | alice, bob | 6,193 B | selected blocks 6,144 + broadcast digest 32 + round id 16 + tag 1 |
 | recorder (bounded) | 6,218 B ≤ 6,250 | blocks for a guessed key 6,144 + guessed key 24 + metadata 49 + join signal 1 |
 | recorder (control) | 125,050 B | entire broadcast 125,000 + metadata 49 + join signal 1 |

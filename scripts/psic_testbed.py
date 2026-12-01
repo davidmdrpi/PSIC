@@ -494,6 +494,44 @@ def sample_from_carry(carry: Carry, key: bytes) -> tuple[int, bytes | None]:
 # --------------------------------------------------------------------------
 
 
+class KeyFileError(ValueError):
+    pass
+
+
+def duplicate_slots(keys: list[bytes]) -> set[int]:
+    """Indices of key slots whose value also appears in another slot."""
+    seen: dict[bytes, int] = {}
+    dupes: set[int] = set()
+    for i, k in enumerate(keys):
+        if k in seen:
+            dupes.update((seen[k], i))
+        else:
+            seen[k] = i
+    return dupes
+
+
+def load_keys(data: bytes, one_use_slots: int | None = None) -> list[bytes]:
+    """Parse a sampling-key file: whole 24-byte entries only.
+
+    With `one_use_slots=n`, the first n entries are the keys of n one-use
+    rounds and must be pairwise distinct: two slots holding the same key would
+    pass an index-based schedule check while reusing a disclosed key. Errors
+    name slot indices, never key material.
+    """
+    if not data or len(data) % KEY_BYTES:
+        raise KeyFileError(f"the key file must hold whole {KEY_BYTES}-byte entries "
+                           f"({len(data)} bytes is not a positive multiple)")
+    keys = [data[i : i + KEY_BYTES] for i in range(0, len(data), KEY_BYTES)]
+    if one_use_slots is not None:
+        if one_use_slots > len(keys):
+            raise KeyFileError(f"{one_use_slots} one-use rounds need {one_use_slots} keys; "
+                               f"the file holds {len(keys)}")
+        dupes = duplicate_slots(keys[:one_use_slots])
+        if dupes:
+            raise KeyFileError(f"one-use key slots {sorted(dupes)[:8]} hold duplicate values")
+    return keys
+
+
 class LedgerBusy(RuntimeError):
     pass
 
@@ -522,6 +560,7 @@ class Ledger:
         self.rounds: set[str] = set()
         self.payloads: set[str] = set()
         self.seeds: set[str] = set()
+        self.one_use_keys: set[int] = set()
         if self.path.exists():
             for line in self.path.read_text().splitlines():
                 if line.strip():
@@ -529,6 +568,8 @@ class Ledger:
                     self.rounds.add(entry["round"])
                     self.payloads.add(entry["broadcast"])
                     self.seeds.add(entry["seed"])
+                    if entry.get("one_use_key") is not None:
+                        self.one_use_keys.add(entry["one_use_key"])
 
     def close(self) -> None:
         if self._lock is not None:
@@ -536,7 +577,10 @@ class Ledger:
             self._lock.close()
             self._lock = None
 
-    def conflict(self, round_id=None, payload_digest=None, seed_digest=None) -> str | None:
+    def conflict(self, round_id=None, payload_digest=None, seed_digest=None,
+                 one_use_key: int | None = None) -> str | None:
+        if one_use_key is not None and one_use_key in self.one_use_keys:
+            return "one-use key already used"
         if round_id is not None and round_id.hex() in self.rounds:
             return "round already consumed"
         if payload_digest is not None and payload_digest.hex() in self.payloads:
@@ -545,8 +589,10 @@ class Ledger:
             return "public seed already used"
         return None
 
-    def consume(self, round_id: bytes, payload_digest: bytes, seed_digest: bytes) -> None:
-        entry = {"round": round_id.hex(), "broadcast": payload_digest.hex(), "seed": seed_digest.hex()}
+    def consume(self, round_id: bytes, payload_digest: bytes, seed_digest: bytes,
+                one_use_key: int | None = None) -> None:
+        entry = {"round": round_id.hex(), "broadcast": payload_digest.hex(), "seed": seed_digest.hex(),
+                 "one_use_key": one_use_key}
         new = not self.path.exists()
         with open(self.path, "a") as f:
             f.write(json.dumps(entry) + "\n")
@@ -561,6 +607,8 @@ class Ledger:
         self.rounds.add(entry["round"])
         self.payloads.add(entry["broadcast"])
         self.seeds.add(entry["seed"])
+        if one_use_key is not None:
+            self.one_use_keys.add(one_use_key)
 
 
 # --------------------------------------------------------------------------
@@ -576,10 +624,13 @@ class Conn:
         self.buf = bytearray()
         # Control messages are small and latency-sensitive: without this, Nagle's
         # algorithm and delayed ACKs hold a second small write for tens of ms.
-        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        if sock.family in (socket.AF_INET, socket.AF_INET6):
+            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
 
     def send(self, msg: dict) -> None:
         data = json.dumps(msg, separators=(",", ":")).encode()
+        if len(data) > MAX_MESSAGE:  # fail at the sender, not as a peer-side disconnect
+            raise ValueError(f"control message of {len(data):,} bytes exceeds {MAX_MESSAGE:,}")
         self.sock.sendall(struct.pack(">I", len(data)) + data)
 
     def buffered(self) -> bool:
@@ -606,6 +657,41 @@ class Conn:
             self.sock.close()
         except OSError:
             pass
+
+
+def batches(items: list, limit: int = MAX_MESSAGE // 2):
+    """Split `items` so each batch serializes to at most about `limit` bytes."""
+    batch, size = [], 64
+    for item in items:
+        n = len(json.dumps(item, separators=(",", ":"))) + 1
+        if batch and size + n > limit:
+            yield batch
+            batch, size = [], 64
+        batch.append(item)
+        size += n
+    if batch:
+        yield batch
+
+
+def send_final(ctrl: Conn, name: str, rows: dict[str, dict]) -> None:
+    """Stream a recorder's final results in bounded parts, then an end marker."""
+    items = list(rows.items())
+    for part in batches(items):
+        ctrl.send({"type": "FINAL_PART", "name": name, "rounds": dict(part)})
+    ctrl.send({"type": "FINAL_END", "name": name, "count": len(items)})
+
+
+def recv_final(conn: Conn) -> dict[str, dict]:
+    rounds: dict[str, dict] = {}
+    while True:
+        m = conn.recv()
+        if m["type"] == "FINAL_END":
+            if m["count"] != len(rounds):
+                raise ConnectionError(f"final results: expected {m['count']}, got {len(rounds)}")
+            return rounds
+        if m["type"] != "FINAL_PART":
+            raise ConnectionError(f"unexpected {m['type']} during final results")
+        rounds.update(m["rounds"])
 
 
 def connect(addr: str) -> Conn:
@@ -831,8 +917,9 @@ def participant_round(ctrl: Conn, opened: dict, args, keys: list[bytes] | None,
            "status": None, "reason": None, "carried_bytes": 0, "composition": {},
            "alarms": [], "plaintext": None, "ciphertext": None, "pad_inputs": None}
     key = None
+    index = opened.get("key_index", 0)
+    one_use = opened.get("key_mode", "one-use") == "one-use"
     if honest:
-        index = opened.get("key_index", 0)
         if index >= len(keys):
             raise SystemExit(f"{name}: the key file has no key #{index}")
         key = keys[index]
@@ -871,8 +958,11 @@ def participant_round(ctrl: Conn, opened: dict, args, keys: list[bytes] | None,
             res["composition"]["join signal"] = g.side_bytes
         if carry.round_id != rid:
             state, reason = "aborted", "broadcast belongs to a different round"
+        elif honest and one_use and index in args.dupe_slots:
+            state, reason = "aborted", "one-use key slot duplicates another slot"
         elif ledger is not None:
-            conflict = ledger.conflict(round_id=rid, payload_digest=carry.payload_digest)
+            conflict = ledger.conflict(round_id=rid, payload_digest=carry.payload_digest,
+                                       one_use_key=index if one_use else None)
             if conflict:
                 state, reason = "aborted", conflict
     entry = None
@@ -916,7 +1006,7 @@ def participant_round(ctrl: Conn, opened: dict, args, keys: list[bytes] | None,
         if conflict:
             state, reason = "aborted", f"duplicate: {conflict}"
             return
-        ledger.consume(*inputs)  # before releasing the plaintext
+        ledger.consume(*inputs, one_use_key=index if one_use else None)  # before release
         res["plaintext"] = xor(ct, derive_pad(carry.data, seed)).hex()
         res["pad_inputs"] = [x.hex() for x in inputs]
         now = time.monotonic()
@@ -957,7 +1047,7 @@ def participant_round(ctrl: Conn, opened: dict, args, keys: list[bytes] | None,
                     entry["seed"] = sval
                 if role == "alice":
                     inputs = (rid, carry.payload_digest, sha256(seed))
-                    ledger.consume(*inputs)  # write-ahead, before any output
+                    ledger.consume(*inputs, one_use_key=index if one_use else None)  # write-ahead
                     ct = xor(RECORD, derive_pad(carry.data, seed))
                     carry = None  # drop the sample: the pad is spent
                     res["ciphertext"] = ct.hex()
@@ -1017,12 +1107,15 @@ def participant_main(args) -> int:
     ctrl = connect(args.coordinator)
     ctrl.send({"type": "HELLO", "name": args.name, "role": args.role})
     keys = ledger = None
+    args.dupe_slots = set()
     creds = net.load_creds(args.creds)
     if args.role in HONEST:
-        data = Path(args.key_file).read_bytes()
-        if not data or len(data) % KEY_BYTES:
-            raise SystemExit("the key file must hold one or more 24-byte keys")
-        keys = [data[i : i + KEY_BYTES] for i in range(0, len(data), KEY_BYTES)]
+        try:
+            keys = load_keys(Path(args.key_file).read_bytes())
+        except KeyFileError as e:
+            raise SystemExit(f"{args.name}: {e}") from None
+        # One-use rounds on a slot whose value repeats are refused at commit.
+        args.dupe_slots = duplicate_slots(keys)
         if any(k in keys for k in creds.values()):
             raise SystemExit("credentials must be independent of the sampling key")
         ledger = Ledger(args.ledger)
@@ -1037,8 +1130,7 @@ def participant_main(args) -> int:
             elif msg["type"] == "FINAL_DISCLOSE" and args.role == "recorder":
                 # Key reuse: the key arrives only after the final commitment.
                 key = bytes.fromhex(msg["key"])
-                ctrl.send({"type": "FINAL", "name": args.name,
-                           "rounds": {i: recorder_recover(e, key) for i, e in memory.items()}})
+                send_final(ctrl, args.name, {i: recorder_recover(e, key) for i, e in memory.items()})
     finally:
         if ledger is not None:
             ledger.close()
@@ -1306,7 +1398,8 @@ class Coordinator:
         t0 = time.monotonic()
         for n in names:
             self.send(n, {"type": "OPEN", "round": rid.hex(), "index": plan.index,
-                          "key_index": plan.key_index, "transport": self.transport,
+                          "key_index": plan.key_index, "key_mode": self.key_mode,
+                          "transport": self.transport,
                           "broadcast": addr, "group": self.group,
                           "net_faults": f.get("dgram", {}).get(n)})
         seed, seed_source = None, "early (fault)"
@@ -1445,9 +1538,9 @@ class Coordinator:
         self.broadcast_to(recorders, {"type": "FINAL_DISCLOSE", "key": self.keys[0].hex()})
         for n in recorders:
             self.log("disclose", n, None, 0)
-            final = self.peers[n].recv()
+            final = recv_final(self.peers[n])
             for r in reports:
-                out = final["rounds"].get(str(r["index"]))
+                out = final.get(str(r["index"]))
                 if out and n in r["results"]:
                     r["results"][n].update(out)
                     r["results"][n]["recovery"] = "after the final commitment"
@@ -2003,8 +2096,7 @@ def run_main(args) -> int:
             p.faults = {}
     n_keys = max(p.key_index for p in plans) + 1
     keys = [vector_key()] if args.vectors else [secrets.token_bytes(KEY_BYTES) for _ in range(n_keys)]
-    if len(set(keys)) != len(keys):
-        raise SystemExit("key collision")  # 2^-192 per pair
+    load_keys(b"".join(keys), one_use_slots=n_keys if key_mode == "one-use" else None)
     recorders = ("recorder-bounded",) if args.no_control else ("recorder-bounded", "recorder-control")
     with tempfile.TemporaryDirectory(prefix="psic-testbed-") as tmp:
         lab = LocalLab(args, Path(tmp), keys, key_mode, recorders)
@@ -2031,8 +2123,7 @@ def soak_main(args) -> int:
     rng = random.Random(args.fault_seed)
     plans = make_soak_plans(args.rounds, rng, args.fault_rate, args.kill_rate)
     keys = [secrets.token_bytes(KEY_BYTES) for _ in plans]
-    if len(set(keys)) != len(keys):
-        raise SystemExit("key collision")
+    load_keys(b"".join(keys), one_use_slots=len(keys))
     args.scenario = "soak"
     recorders = () if args.no_recorders else ("recorder-bounded", "recorder-control")
     t0 = time.monotonic()
@@ -2067,13 +2158,13 @@ def coordinator_main(args) -> int:
     """Harness for participants started separately (other hosts or namespaces)."""
     key_mode = resolve_key_mode(args.key_mode, "clean", args.vectors)
     keys = None
-    if args.disclose_key_file:
-        data = Path(args.disclose_key_file).read_bytes()
-        keys = [data[i : i + KEY_BYTES] for i in range(0, len(data), KEY_BYTES)]
     plans = make_plans("clean", args.rounds, args.vectors, key_mode)
-    if keys is not None and max(p.key_index for p in plans) >= len(keys):
-        raise SystemExit(f"{key_mode} with {args.rounds} rounds needs "
-                         f"{max(p.key_index for p in plans) + 1} keys in the key file")
+    if args.disclose_key_file:
+        try:  # validated before any round opens
+            keys = load_keys(Path(args.disclose_key_file).read_bytes(),
+                             one_use_slots=max(p.key_index for p in plans) + 1 if key_mode == "one-use" else None)
+        except KeyFileError as e:
+            raise SystemExit(f"coordinator: {e}") from None
     coord = Coordinator(args.listen, keys, key_mode, disclose=keys is not None,
                         creds=net.load_creds(args.creds), transport=args.transport, group=args.group)
     names = list(ROLES) if not args.no_control else [n for n in ROLES if n != "recorder-control"]

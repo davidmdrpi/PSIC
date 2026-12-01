@@ -281,7 +281,9 @@ sudo scripts/netns_lab.sh 3                          # every role on its own net
   carried across the storage deadline. The bounded recorder is capped at
   6,250 bytes. A full-recording control must reconstruct the pad after a
   test-only key disclosure, which follows the theorem being exercised (one
-  use or key reuse). Recorders never receive the broadcast digest.
+  use or key reuse). No protocol message carries the broadcast
+  digest. The harness's own telemetry, which includes the digest and Bob's
+  plaintext, is assumed private to the lab.
 * **Soak.** The `soak` command puts the protocol behind an adversarial network
   that drops, duplicates, tampers with, reorders and replays messages, and it
   kills and restarts the receivers. It checks for zero corrupted or duplicate
