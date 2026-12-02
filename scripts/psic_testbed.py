@@ -1174,11 +1174,15 @@ def participant_round(ctrl: Conn, opened: dict, args, keys: list[bytes] | None,
 
 def trial_metadata(args) -> dict:
     """Identify the checkout and networking settings used by this role."""
-    commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=HERE, text=True).strip()
-    changes = subprocess.run(["git", "diff", "--quiet", "HEAD", "--", "."], cwd=HERE)
-    if changes.returncode not in (0, 1):
-        changes.check_returncode()
-    return {"host": socket.gethostname(), "commit": commit, "dirty_scripts": bool(changes.returncode),
+    try:
+        commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=HERE,
+                                         stderr=subprocess.PIPE, text=True).strip()
+        changes = subprocess.check_output(
+            ["git", "status", "--porcelain", "--untracked-files=all", "--", "."],
+            cwd=HERE, stderr=subprocess.PIPE)
+    except (FileNotFoundError, subprocess.CalledProcessError):
+        raise SystemExit("--trial-metadata needs a readable Git checkout and git on PATH") from None
+    return {"host": socket.gethostname(), "commit": commit, "dirty_scripts": bool(changes),
             "interface_ipv4": getattr(args, "iface", None), "pace_us": getattr(args, "pace_us", None)}
 
 

@@ -13,7 +13,9 @@ import re
 import psic_testbed as tb
 
 
-def build_report(run, journals, setting):
+def build_report(run, journals, setting, expected_rounds=100):
+    if expected_rounds < 1:
+        raise ValueError("expected round count must be positive")
     trial = run["trial"]
     hosts = trial["hosts"]
     roles = {"coordinator", "broadcaster", *tb.ROLES}
@@ -32,7 +34,7 @@ def build_report(run, journals, setting):
                                         and interfaces["alice"] != interfaces["bob"]
                                         and all(not (ip.is_loopback or ip.is_unspecified) for ip in interfaces.values()))
         checks["clean_checkouts"] = all(host["dirty_scripts"] is False for host in hosts.values())
-        checks["hundred_round_trial"] = trial["requested_rounds"] == 100
+        checks["expected_physical_rounds"] = trial["requested_rounds"] == expected_rounds
     count = len(rows)
     checks["complete_run"] = count == trial["requested_rounds"] and len({r["round"] for r in rows}) == count
     checks["live_one_use_multicast"] = (run["key_mode"] == "one-use" and run["transport"] == "multicast"
@@ -95,6 +97,8 @@ def main():
     parser.add_argument("--bob-journal", required=True, type=Path)
     parser.add_argument("--setting", choices=("rehearsal", "physical-lan"), required=True,
                         help="operator declaration of where the evidence was collected")
+    parser.add_argument("--expected-rounds", type=int, default=100,
+                        help="required number of physical-trial rounds (default: 100)")
     parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args()
     paths = {"run": args.run, "alice": args.alice_journal, "bob": args.bob_journal}
@@ -103,7 +107,7 @@ def main():
     try:
         raw = {name: path.read_bytes() for name, path in paths.items()}
         journals = {role: [json.loads(line) for line in raw[role].splitlines()] for role in ("alice", "bob")}
-        result = build_report(json.loads(raw["run"]), journals, args.setting)
+        result = build_report(json.loads(raw["run"]), journals, args.setting, args.expected_rounds)
         result["input_sha256"] = {name: hashlib.sha256(data).hexdigest() for name, data in raw.items()}
         args.output.write_text(json.dumps(result, indent=2, allow_nan=False) + "\n")
     except (KeyError, OSError, ValueError, TypeError) as exc:

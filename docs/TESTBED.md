@@ -218,7 +218,8 @@ Earlier runs of the same soak, before the slot binding and the journals, gave th
 
 `scripts/netns_lab.sh` (root and iproute2 required) puts each role on its own "host": a Linux network namespace with its own network stack and address (10.77.0.1–6), all joined by a bridge. The broadcast is multicast across the bridge (239.255.80.73:47300). Each host gets only its own credentials file; the keys are disclosed to the recorders only by the coordinator, for the test. The script runs the separately started `coordinator`, `broadcaster` and `participant` commands, the same ones used on real machines. `NamespaceLab` in the tests runs it whenever it has root.
 
-This is one kernel, not separate machines. It exercises addressing, multicast routing across a switch, and the cross-host entry points, but not real link loss, clock skew or a routed network.
+This is one kernel, not separate machines. It exercises addressing, multicast routing across a switch, and the cross-host entry points, but not real link loss, clock skew or a routed network. The hardware trial below uses the same role commands on independently provisioned machines.
+
 ### Physical LAN trial
 
 **Hardware result: pending.** For a rehearsal on one machine use loopback addresses and verify with `--setting rehearsal`. For a physical trial put Alice and Bob on separate machines, enable UDP multicast on their data interfaces, and use a separate private management network or encrypted tunnel for the coordinator connections. Each role needs Python 3, Git and a clean checkout of the same commit. Use a fresh working directory for each role and trial so that journals contain only this run.
@@ -261,6 +262,8 @@ After the roles exit, collect `alice.ledger.events` and `bob.ledger.events` alon
 python3 scripts/psic_lan_report.py --run run.json --alice-journal alice.ledger.events \
   --bob-journal bob.ledger.events --setting physical-lan --output trial.json
 ```
+
+For a longer physical trial, pass the planned count to both the coordinator (`--rounds`) and verifier (`--expected-rounds`). Physical runs require matching commits and clean scripts directories, including non-ignored, untracked files.
 
 The verifier checks journal events by round and seed, correct and unique acceptances, and full-control recovery for every emitted ciphertext. It reports delivery across all 100 attempted rounds, abort reasons, and p50/p95/max seed-to-accept latency on Bob's monotonic clock. Each input has a SHA-256 fingerprint in the summary. Exit status 0 means the checks passed, 1 means a completed check failed, and 2 means the input could not be verified. Keep the original evidence for independent verification.
 

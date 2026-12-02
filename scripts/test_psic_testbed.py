@@ -20,6 +20,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 import psic_lan_report as lan
@@ -448,6 +449,19 @@ def run_testbed(*args):
                               capture_output=True, text=True, timeout=300)
         report = json.loads(out.read_text()) if out.exists() else None
     return proc, report
+
+
+class TrialProvenance(unittest.TestCase):
+    def test_untracked_files_and_missing_checkout(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(tb, "HERE", Path(directory)):
+            with self.assertRaisesRegex(SystemExit, "Git checkout"):
+                tb.trial_metadata(None)
+            subprocess.run(["git", "init", "-q"], cwd=directory, check=True)
+            subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.org",
+                            "commit", "-qm", "fixture", "--allow-empty"], cwd=directory, check=True)
+            self.assertFalse(tb.trial_metadata(None)["dirty_scripts"])
+            Path(directory, "extra.txt").write_text("fixture")
+            self.assertTrue(tb.trial_metadata(None)["dirty_scripts"])
 
 
 class EndToEnd(unittest.TestCase):
