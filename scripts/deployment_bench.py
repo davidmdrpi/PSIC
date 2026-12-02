@@ -23,6 +23,7 @@ import argparse
 import hashlib
 import hmac
 import json
+import math
 import os
 import platform
 import socket
@@ -149,8 +150,12 @@ def bench(total_mib: int) -> dict:
     return out
 
 
-def cores(x: float) -> str:
-    return "< 1" if x < 1 else f"{x:,.0f}"
+def cores(need: float, per_core: float) -> str:
+    """Whole cores required (rounded up) and the fractional core equivalent."""
+    if per_core <= 0:
+        return "n/a (measurement unavailable)"
+    x = need / per_core
+    return f"{math.ceil(x):,} ({x:,.2f})"
 
 
 def report(res: dict) -> str:
@@ -159,22 +164,24 @@ def report(res: dict) -> str:
     for k, v in res["entropy_bytes_per_s"].items():
         lines.append(f"| entropy: {k} | {dp.fmt_rate(8 * v)} |")
     for k, v in res["receiver_bytes_per_s"].items():
-        lines.append(f"| receiver: {k} | {dp.fmt_rate(8 * v)} |")
+        shown = dp.fmt_rate(8 * v) if v > 0 else "unavailable (no datagrams received)"
+        lines.append(f"| receiver: {k} | {shown} |")
     lines += ["", "| Sample (honest reads) | Toeplitz pad, one round |", "|---|---|"]
     for size, ms in res["pad_ms_by_sample_bytes"].items():
-        lines.append(f"| {size:,} B | {ms} ms |")
+        lines.append(f"| {int(size):,} B | {ms} ms |")  # JSON round trips turn keys into strings
     sel = 8 * res["receiver_bytes_per_s"]["UDP ingest, 9,000-byte jumbo frames"]
     src = 8 * res["entropy_bytes_per_s"]["os.urandom"]
     lines += ["", "Cores needed to keep up, at the measured per-core rates:", "",
-              "| Profile | Round | Broadcast rate | Receiver cores (UDP jumbo ingest) | Source cores (os.urandom) |",
+              "| Profile | Round | Broadcast rate | Receiver cores, UDP jumbo ingest: whole (fractional) "
+              "| Source cores, os.urandom: whole (fractional) |",
               "|---|---|---|---|---|"]
     for p in dp.profiles()[1:]:
         if p.fraction not in (0.05, 0.5):
             continue
         for w, sec in (("1 h", 3600), ("1 day", 86400)):
             r = p.N / sec
-            lines.append(f"| {p.label}, {p.fraction:.0%} | {w} | {dp.fmt_rate(r)} | {cores(r / sel)} | "
-                         f"{cores(r / src)} |")
+            lines.append(f"| {p.label}, {p.fraction:.0%} | {w} | {dp.fmt_rate(r)} | {cores(r, sel)} | "
+                         f"{cores(r, src)} |")
     return "\n".join(lines)
 
 

@@ -156,11 +156,17 @@ def solve(key: str, label: str, N: int, s: int, blocks=BLOCK_BITS, r_max: int = 
     return best
 
 
+def broadcast_bits(S: int, pct: int) -> int:
+    """Least whole-byte broadcast N with S <= pct% of N (rounds up, never down)."""
+    n = -(-S * 100 // pct)
+    return -(-n // 8) * 8
+
+
 def profiles() -> list[Profile]:
     out = [solve("lab_5", "50,000-bit (lab)", 10**6, 50_000, blocks=(1024,))]
     for key, label, S in BUDGETS:
         for pct in FRACTIONS:
-            out.append(solve(f"{key}_{pct}", label, S * 100 // pct, S))
+            out.append(solve(f"{key}_{pct}", label, broadcast_bits(S, pct), S))
     return out
 
 

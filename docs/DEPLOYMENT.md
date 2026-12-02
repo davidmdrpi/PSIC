@@ -9,7 +9,7 @@
 | 5% | 5 KB | 5.2 KB | about 1 ms |
 | 75% | 274 KB | 274 KB | about 42 ms |
 
-So the whole cost of scaling up lands on the broadcast. The broadcaster must emit, and the receivers must be able to observe, *S / f* bits per round. Against terabyte-class storage that is ordinary. Against petabyte-class storage it needs Tbit/s-class links. Against exabyte-class storage it is out of reach.
+So the whole cost of scaling up lands on the broadcast. The broadcaster must emit, and the receivers must be able to observe, *S / f* bits per round. As a transport-rate estimate, terabyte-class storage needs Gbit/s-class links, petabyte-class Tbit/s-class links, and exabyte-class is out of reach. Each estimate assumes a physical, uniform source at that rate, and none was measured (see the verdict).
 
 ## What is proved
 
@@ -29,10 +29,10 @@ So the whole cost of scaling up lands on the broadcast. The broadcaster must emi
 
 **Why *N* can grow freely.** In the heavy-block count, the *N − r c b* bits outside the blocks cancel. Only the storage *s* has to be absorbed, by *m* heavy blocks of *b − h* bits each. So for a fixed ratio *s / N*, the rows *r*, block size *b* and honest reads *r b* stay the same as *N* grows. Only the number of columns *c* grows, and with it the key, by *r·log₂ c*.
 
-**Instances.** Thirteen concrete profiles are proved: the 50,000-bit lab size and 1 TB, 1 PB and 1 EB of adversary storage at *f* = 5%, 25%, 50% and 75%. Each has a one-use theorem (`tb_5_bsm` … `eb_75_bsm`) and a key-reuse theorem (`tb_5_reuse` … `eb_75_reuse`). All depend only on Lean's three standard axioms. For example:
+**Instances.** Thirteen concrete profiles are proved: the 50,000-bit lab size and 1 TB, 1 PB and 1 EB of adversary storage at *f* = 5%, 25%, 50% and 75%. Each broadcast is a whole number of bytes, rounded up, so the adversary's share is at most *f*. At 75% that means *N* = ⌈4S/3⌉ rounded up to a multiple of 8, and the share is slightly below 75%. Each has a one-use theorem (`tb_5_bsm` … `eb_75_bsm`) and a key-reuse theorem (`tb_5_reuse` … `eb_75_reuse`). All depend only on Lean's three standard axioms. For example:
 
 ```text
-eb_75_bsm : Fintype.card σ ≤ 2 ^ 8000000000000000000 → ∀ (f : Str 10666666666666666666 → σ) …,
+eb_75_bsm : Fintype.card σ ≤ 2 ^ 8000000000000000000 → ∀ (f : Str 10666666666666666672 → σ) …,
   |prob (Ext eb_75_layout 512) f D m₁ - prob (Ext eb_75_layout 512) f D m₀| ≤ 1 / 2 ^ 128
 ```
 
@@ -91,31 +91,50 @@ Either way, the defensible quantity is a **physical limit on the adversary**, wh
 | 52,736 B | 8.1 ms |
 | 273,920 B | 42 ms |
 
-Cores needed at those rates:
+Cores needed at those rates, as whole cores rounded up, with the fractional equivalent in parentheses:
 
 | Profile | Rounds | Broadcast rate | Receiver cores (UDP jumbo ingest) | Source cores (`os.urandom`) |
 |---|---|---|---|---|
-| 1 TB, 5% | 1 h | 44.4 Gbit/s | 3 | 9 |
-| 1 TB, 50% | 1 day | 185 Mbit/s | < 1 | < 1 |
-| 1 PB, 5% | 1 day | 1.85 Tbit/s | 138 | 375 |
-| 1 PB, 50% | 1 day | 185 Gbit/s | 14 | 37 |
-| 1 EB, 50% | 1 day | 185 Tbit/s | 13,844 | 37,473 |
+| 1 TB, 5% | 1 h | 44.4 Gbit/s | 4 (3.32) | 9 (8.99) |
+| 1 TB, 50% | 1 day | 185 Mbit/s | 1 (0.01) | 1 (0.04) |
+| 1 PB, 5% | 1 day | 1.85 Tbit/s | 139 (138.44) | 375 (374.73) |
+| 1 PB, 50% | 1 day | 185 Gbit/s | 14 (13.84) | 38 (37.47) |
+| 1 EB, 50% | 1 day | 185 Tbit/s | 13,844 (13,843.67) | 37,473 (37,472.56) |
+
+The rates vary by tens of percent from run to run on a shared host. The table comes from one recorded run, and the script prints its own.
 
 What these numbers mean:
 
 * **Selecting the blocks and computing the pad is cheap at every scale.** The cost is in *seeing* the stream. A receiver on a shared medium must ingest the whole broadcast unless the broadcast is **channelized**, for example into time slots or wavelengths, so that a receiver can tune to just its *r* blocks. At those rates that is a hardware and NIC design problem, not something Python should do. The software figures are a floor.
-* **The testbed's per-broadcast SHA-256 digest and per-datagram HMAC do not scale** to Tbit/s on general-purpose cores. A deployment should authenticate only the datagrams each receiver keeps, plus a compact per-round commitment, and drop the whole-broadcast digest. The ledger can key on round id and seed.
+* **The testbed's per-broadcast SHA-256 digest and per-datagram HMAC do not scale** to Tbit/s on general-purpose cores.
+
+**Receiver optimizations are outside the proved transcript unless they leak nothing about the key.** `profile_reuse` gives the adversary the public seeds and ciphertexts, and nothing else that depends on the reused key. Channelized tuning, or authenticating only the datagrams a receiver keeps, can add such a dependence. Suppose a receiver sends its ciphertext only when its kept datagrams authenticate. An attacker who corrupts one datagram then learns, from whether a ciphertext follows, whether that block was selected. That is a **selective-failure leak** of the sampling key, and under key reuse it accumulates across rounds. Any such optimization needs two conditions before the reuse theorem carries over to it:
+
+1. **Private tuning.** Which channels or slots a receiver captures must not be observable: no requests upstream, no timing or power side channel tied to the selection.
+2. **Key-independent observable progress.** Everything the receiver does that others can see (commit, abort, send, retry) must depend only on data that does not depend on the key. For example, abort on a per-round commitment over *all* datagrams that every receiver checks the same way, never on the authenticity of just the kept blocks.
+
+The testbed meets the second condition by construction: every receiver reads and authenticates every datagram, and its `COMMIT` status and counts are key-independent. A receiver that relaxes either condition needs its own transcript model and bound before the reuse claim applies to it.
 * **The entropy rows are an upper bound on a CPU emitting candidate bytes, not a source of uniform randomness.** The theorem needs a uniform broadcast. A DRBG output is only pseudorandom, and anyone holding its seed can replay the whole round. A deployment needs physical entropy at the broadcast rate, kept nowhere. Physical sources were not measured here.
 
 ## Verdict for the deployment gate
 
 | Adversary class | Status |
 |---|---|
-| **Terabyte-class** (a compromised endpoint, a small actor) | **Feasible today.** 1.33–20 TB per round, which is 123 Mbit/s – 1.85 Gbit/s for daily rounds or 3–44 Gbit/s for hourly ones. |
-| **Petabyte-class** | **Possible only on dedicated infrastructure.** Daily rounds need 123 Gbit/s – 1.85 Tbit/s of fresh *physical* randomness, plus channelized receivers. |
+These are **transport-rate estimates**, not deployment results. Each assumes a qualifying source: physical, uniform, at the broadcast rate, retained nowhere. Each also assumes the adversary's storage (or capture) limit actually holds. Neither assumption was measured. The measured numbers are loopback ingest and the output rate of software generators. A physical pilot that measures a qualifying source together with real receivers is what would upgrade a row to a deployment result.
+
+| Adversary class | Transport-rate estimate |
+|---|---|
+| **Terabyte-class** (a compromised endpoint, a small actor) | **Within reach of commodity networking.** 1.33–20 TB per round: 123 Mbit/s – 1.85 Gbit/s for daily rounds, or 3–44 Gbit/s for hourly ones. A handful of cores would ingest this. The entropy source is the open requirement. |
+| **Petabyte-class** | **Dedicated infrastructure only.** Daily rounds need 123 Gbit/s – 1.85 Tbit/s of fresh physical randomness, and channelized receivers meeting the two conditions above. |
 | **Exabyte-class** (a large archive operator) | **Not reachable.** 123 Tbit/s – 1.85 Pbit/s for daily rounds. |
 
-So a pilot should name its adversary class, justify its storage limit (capacity or capture rate), and use the matching proved profile. It also has to close the replay sources: broadcaster logs, captures and mirror ports, backups and retained generator seeds.
+So a pilot should do the following:
+
+* Name its adversary class.
+* Justify the storage limit, as capacity or as capture rate.
+* Use the matching proved profile.
+* Show a qualifying source.
+* Close the replay sources: broadcaster logs, captures and mirror ports, backups, and retained generator seeds.
 
 ## Not covered
 

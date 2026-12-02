@@ -31,6 +31,16 @@ class Profiles(unittest.TestCase):
                 self.assertEqual(p.checks(), {k: True for k in p.checks()})
                 self.assertEqual(p.r * p.c * p.b <= p.N, True)
 
+    def test_broadcast_meets_the_advertised_fraction_in_whole_bytes(self):
+        for p in self.ps:
+            pct = int(p.key.rsplit("_", 1)[1])
+            with self.subTest(p.key):
+                self.assertLessEqual(100 * p.s, pct * p.N)  # the adversary keeps at most pct% of N
+                self.assertEqual(p.N % 8, 0)  # whole bytes on the wire
+                if p.key != "lab_5":
+                    self.assertEqual(p.N, dp.broadcast_bits(p.s, pct))
+                    self.assertGreater(100 * p.s, pct * (p.N - 8))  # and no larger than needed
+
     def test_checker_is_sensitive(self):
         for p in self.ps:
             with self.subTest(p.key):
@@ -78,6 +88,18 @@ class Bench(unittest.TestCase):
         self.assertGreater(res["receiver_bytes_per_s"]["stream selector + SHA-256 digest"], 0)
         self.assertEqual(sorted(map(int, res["pad_ms_by_sample_bytes"])),
                          sorted({p.read_bytes for p in dp.profiles()}))
+        import deployment_bench as bench
+        text = bench.report(res)  # a reloaded JSON report renders
+        self.assertIn("whole (fractional)", text)
+        broken = json.loads(json.dumps(res))
+        broken["receiver_bytes_per_s"]["UDP ingest, 9,000-byte jumbo frames"] = 0.0  # missed measurement
+        self.assertIn("n/a (measurement unavailable)", bench.report(broken))
+
+    def test_core_counts_round_up(self):
+        import deployment_bench as bench
+        self.assertEqual(bench.cores(44.4e9, 13.4e9), "4 (3.31)")  # 3 cores would give 40.2 Gbit/s
+        self.assertEqual(bench.cores(1.0, 3.0), "1 (0.33)")
+        self.assertEqual(bench.cores(5.0, 0.0), "n/a (measurement unavailable)")
 
 
 if __name__ == "__main__":

@@ -266,11 +266,11 @@ theorem tb_50_reuse {σ : Type*} [Fintype σ] [DecidableEq σ] (hσ : Fintype.ca
   profile_reuse tb_50_layout 512 396 4847344129 8000000000000 132 132 132 (by norm_num) (by norm_num) (by norm_num) (by norm_num) (by norm_num) (by norm_num) (by norm_num) (by norm_num)
     hσ f D ms ms' hlen st₀
 
-/-- 1 TB adversary storing 75% of the broadcast: 10,666,666,666,666 broadcast bits (1.33 TB), 535 rows of 4,867,601 blocks of 4,096 bits; honest reads 273,920 bytes. -/
-theorem tb_75_layout : 535 * 4867601 * 4096 ≤ 10666666666666 := by norm_num
+/-- 1 TB adversary storing 75% of the broadcast: 10,666,666,666,672 broadcast bits (1.33 TB), 535 rows of 4,867,601 blocks of 4,096 bits; honest reads 273,920 bytes. -/
+theorem tb_75_layout : 535 * 4867601 * 4096 ≤ 10666666666672 := by norm_num
 
 theorem tb_75_bsm {σ : Type*} [Fintype σ] [DecidableEq σ] (hσ : Fintype.card σ ≤ 2 ^ 8000000000000)
-    (f : Str 10666666666666 → σ) (D : σ → (Fin 535 → Fin 4867601) → Str (535 * 4096 + 512 - 1) → (Fin 512 → Bool) → Bool)
+    (f : Str 10666666666672 → σ) (D : σ → (Fin 535 → Fin 4867601) → Str (535 * 4096 + 512 - 1) → (Fin 512 → Bool) → Bool)
     (m₀ m₁ : Fin 512 → Bool) :
     |PSIC.KeyExpansion.prob (Ext tb_75_layout 512) f D m₁
       - PSIC.KeyExpansion.prob (Ext tb_75_layout 512) f D m₀| ≤ 1 / 2 ^ 128 :=
@@ -278,7 +278,7 @@ theorem tb_75_bsm {σ : Type*} [Fintype σ] [DecidableEq σ] (hσ : Fintype.card
     hσ f D m₀ m₁
 
 theorem tb_75_reuse {σ : Type*} [Fintype σ] [DecidableEq σ] (hσ : Fintype.card σ ≤ 2 ^ 8000000000000)
-    (f : σ → List (Str (535 * 4096 + 512 - 1) × (Fin 512 → Bool)) → Str 10666666666666 → σ)
+    (f : σ → List (Str (535 * 4096 + 512 - 1) × (Fin 512 → Bool)) → Str 10666666666672 → σ)
     (D : σ → List (Str (535 * 4096 + 512 - 1) × (Fin 512 → Bool)) → (Fin 535 → Fin 4867601) → Bool)
     (ms ms' : List (Fin 512 → Bool)) (hlen : ms.length = ms'.length) (st₀ : σ) :
     |PSIC.KeyReuse.P (Ext tb_75_layout 512) f D (ms.map (·, false)) st₀
@@ -350,11 +350,11 @@ theorem pb_50_reuse {σ : Type*} [Fintype σ] [DecidableEq σ] (hσ : Fintype.ca
   profile_reuse pb_50_layout 512 396 4847344128330 8000000000000000 132 132 132 (by norm_num) (by norm_num) (by norm_num) (by norm_num) (by norm_num) (by norm_num) (by norm_num) (by norm_num)
     hσ f D ms ms' hlen st₀
 
-/-- 1 PB adversary storing 75% of the broadcast: 10,666,666,666,666,666 broadcast bits (1.33 PB), 535 rows of 4,867,601,246 blocks of 4,096 bits; honest reads 273,920 bytes. -/
-theorem pb_75_layout : 535 * 4867601246 * 4096 ≤ 10666666666666666 := by norm_num
+/-- 1 PB adversary storing 75% of the broadcast: 10,666,666,666,666,672 broadcast bits (1.33 PB), 535 rows of 4,867,601,246 blocks of 4,096 bits; honest reads 273,920 bytes. -/
+theorem pb_75_layout : 535 * 4867601246 * 4096 ≤ 10666666666666672 := by norm_num
 
 theorem pb_75_bsm {σ : Type*} [Fintype σ] [DecidableEq σ] (hσ : Fintype.card σ ≤ 2 ^ 8000000000000000)
-    (f : Str 10666666666666666 → σ) (D : σ → (Fin 535 → Fin 4867601246) → Str (535 * 4096 + 512 - 1) → (Fin 512 → Bool) → Bool)
+    (f : Str 10666666666666672 → σ) (D : σ → (Fin 535 → Fin 4867601246) → Str (535 * 4096 + 512 - 1) → (Fin 512 → Bool) → Bool)
     (m₀ m₁ : Fin 512 → Bool) :
     |PSIC.KeyExpansion.prob (Ext pb_75_layout 512) f D m₁
       - PSIC.KeyExpansion.prob (Ext pb_75_layout 512) f D m₀| ≤ 1 / 2 ^ 128 :=
@@ -362,7 +362,7 @@ theorem pb_75_bsm {σ : Type*} [Fintype σ] [DecidableEq σ] (hσ : Fintype.card
     hσ f D m₀ m₁
 
 theorem pb_75_reuse {σ : Type*} [Fintype σ] [DecidableEq σ] (hσ : Fintype.card σ ≤ 2 ^ 8000000000000000)
-    (f : σ → List (Str (535 * 4096 + 512 - 1) × (Fin 512 → Bool)) → Str 10666666666666666 → σ)
+    (f : σ → List (Str (535 * 4096 + 512 - 1) × (Fin 512 → Bool)) → Str 10666666666666672 → σ)
     (D : σ → List (Str (535 * 4096 + 512 - 1) × (Fin 512 → Bool)) → (Fin 535 → Fin 4867601246) → Bool)
     (ms ms' : List (Fin 512 → Bool)) (hlen : ms.length = ms'.length) (st₀ : σ) :
     |PSIC.KeyReuse.P (Ext pb_75_layout 512) f D (ms.map (·, false)) st₀
@@ -434,11 +434,11 @@ theorem eb_50_reuse {σ : Type*} [Fintype σ] [DecidableEq σ] (hσ : Fintype.ca
   profile_reuse eb_50_layout 512 396 4847344128329298 8000000000000000000 132 132 132 (by norm_num) (by norm_num) (by norm_num) (by norm_num) (by norm_num) (by norm_num) (by norm_num) (by norm_num)
     hσ f D ms ms' hlen st₀
 
-/-- 1 EB adversary storing 75% of the broadcast: 10,666,666,666,666,666,666 broadcast bits (1.33 EB), 535 rows of 4,867,601,246,105 blocks of 4,096 bits; honest reads 273,920 bytes. -/
-theorem eb_75_layout : 535 * 4867601246105 * 4096 ≤ 10666666666666666666 := by norm_num
+/-- 1 EB adversary storing 75% of the broadcast: 10,666,666,666,666,666,672 broadcast bits (1.33 EB), 535 rows of 4,867,601,246,105 blocks of 4,096 bits; honest reads 273,920 bytes. -/
+theorem eb_75_layout : 535 * 4867601246105 * 4096 ≤ 10666666666666666672 := by norm_num
 
 theorem eb_75_bsm {σ : Type*} [Fintype σ] [DecidableEq σ] (hσ : Fintype.card σ ≤ 2 ^ 8000000000000000000)
-    (f : Str 10666666666666666666 → σ) (D : σ → (Fin 535 → Fin 4867601246105) → Str (535 * 4096 + 512 - 1) → (Fin 512 → Bool) → Bool)
+    (f : Str 10666666666666666672 → σ) (D : σ → (Fin 535 → Fin 4867601246105) → Str (535 * 4096 + 512 - 1) → (Fin 512 → Bool) → Bool)
     (m₀ m₁ : Fin 512 → Bool) :
     |PSIC.KeyExpansion.prob (Ext eb_75_layout 512) f D m₁
       - PSIC.KeyExpansion.prob (Ext eb_75_layout 512) f D m₀| ≤ 1 / 2 ^ 128 :=
@@ -446,7 +446,7 @@ theorem eb_75_bsm {σ : Type*} [Fintype σ] [DecidableEq σ] (hσ : Fintype.card
     hσ f D m₀ m₁
 
 theorem eb_75_reuse {σ : Type*} [Fintype σ] [DecidableEq σ] (hσ : Fintype.card σ ≤ 2 ^ 8000000000000000000)
-    (f : σ → List (Str (535 * 4096 + 512 - 1) × (Fin 512 → Bool)) → Str 10666666666666666666 → σ)
+    (f : σ → List (Str (535 * 4096 + 512 - 1) × (Fin 512 → Bool)) → Str 10666666666666666672 → σ)
     (D : σ → List (Str (535 * 4096 + 512 - 1) × (Fin 512 → Bool)) → (Fin 535 → Fin 4867601246105) → Bool)
     (ms ms' : List (Fin 512 → Bool)) (hlen : ms.length = ms'.length) (st₀ : σ) :
     |PSIC.KeyReuse.P (Ext eb_75_layout 512) f D (ms.map (·, false)) st₀
