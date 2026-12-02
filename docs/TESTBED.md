@@ -247,6 +247,8 @@ Run Alice the same way as Bob. Run the recorders with `--role recorder --name re
 
 ## Deployment gate: who actually has bounded storage?
 
+[`DEPLOYMENT.md`](DEPLOYMENT.md) works this out quantitatively. It has Lean-proved profiles for adversaries storing 1 TB – 1 EB, the broadcast volume and rate each one needs, and measured receiver and entropy-source costs.
+
 The whole broadcast is 125,000 bytes, and any ordinary participant can archive it. A lab recorder capped at 6,250 bytes tests the protocol, but running this software on an open network imposes that cap on no one else. Before any security pilot:
 
 * Choose a setting with a defensible storage limit on the adversary, and justify the limit.

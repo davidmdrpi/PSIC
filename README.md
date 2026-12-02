@@ -163,6 +163,15 @@ trust.
   `ExtractsQ`. The proof uses hybrids that replace pads by uniform ones
   front to back. Known plaintext is covered. Messages chosen adaptively
   after seeing earlier ciphertexts are not yet covered.
+* `DeploymentProfile.profile_bsm` and `profile_reuse` (**deployment scale**):
+  the stratified sampler for any broadcast length, storage bound and layout,
+  under plain integer hypotheses. In the heavy-block count, the bits outside
+  the blocks cancel, so the honest work depends only on the storage fraction
+  *s/N*. Thirteen profiles are proved, from the 50,000-bit lab size to an
+  adversary storing 1 EB, at 5–75% storage. At 5% each round reads 5 KB and
+  needs a broadcast of 20× the adversary's storage. At 75% it reads 274 KB and
+  needs 1.33×. The study, rates and measured costs are in
+  [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md).
 * `QuantumStorage.quantum_pair_sq_le` (**one-use quantum storage**): the
   adversary encodes the broadcast into any `d`-dimensional quantum state and
   measures it after the key, the seed and the ciphertext are revealed. For a
@@ -258,7 +267,10 @@ KEM over distinct families.
    and 192 protect a 512-bit message. At 5% storage both give advantage
    `≤ 2^{-128}` per use, and **reuse across `T` fresh broadcasts costs
    `T · 2^{-128}`** (`KeyReuse`). One use against bounded **quantum**
-   storage is proved with qubit budgets (`QuantumStorage`). Open: adaptively chosen messages, longer
+   storage is proved with qubit budgets (`QuantumStorage`). Deployment-scale
+   profiles are proved for 1 TB – 1 EB adversaries (`DeploymentProfile`); the
+   gate is now physical: fresh uniform broadcast at *S/f* bits per round
+   ([`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md)). Open: adaptively chosen messages, longer
    pads per key, and the general averaging-sampler route in
    [`docs/KEY_EXPANSION.md`](docs/KEY_EXPANSION.md).
 3. Merkle puzzles and the Barak–Mahmoody quadratic-gap optimality result
