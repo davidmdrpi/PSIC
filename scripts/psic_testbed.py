@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Two-receiver PSIC testbed for the 192-bit-key -> 512-bit-pad profile.
+"""Two-receiver PSIC testbed for the 192-bit sampling key and 768-bit record pad.
 
 One command runs live rounds end to end, every role in its own OS process:
 
@@ -33,12 +33,9 @@ only outputs, and the child has exited before the seed is drawn. The parent
 (the *gate*) counts those bytes, enforces the recorder's cap, and is the only
 code that sees the seed.
 
-Credentials (see psic_net.py) are independent of the sampling key. The
-security statements are the Lean theorems `StratifiedKey512.stratified_bsm`
-(one use, advantage at most 2^-128 against 50,000 bits of classical storage)
-and `StratifiedKey512.stratified_reuse` (T rounds, T * 2^-128). Integrity,
-replay handling and crash recovery are protocol responsibilities that this
-program tests; it proves nothing. See docs/TESTBED.md.
+Broadcast and seed authentication use independent HMAC credentials. The
+ciphertext uses a one-use polynomial MAC. PSIC.RecordMAC.accepted_substitution
+bounds one verification under classical bounded storage. See docs/TESTBED.md.
 """
 
 from __future__ import annotations
@@ -69,22 +66,23 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import psic_net as net  # noqa: E402
-from stratified_extractor import PAD_512, extract_pad, sample_blocks  # noqa: E402
+import record_mac
+from stratified_extractor import PAD_768, extract_pad, sample_blocks  # noqa: E402
 
 # --------------------------------------------------------------------------
 # Profile and wire constants
 # --------------------------------------------------------------------------
 
-PROFILE = PAD_512
-PROFILE_ID = 2
+PROFILE = PAD_768
+PROFILE_ID = 3
 KEY_BYTES = 24  # 48 rows x 4 bits = 192 bits
 BROADCAST_BYTES = 125_000  # 1,000,000 bits
 SAMPLE_BYTES = PROFILE.sample_bytes  # 6,144
-SEED_BYTES = (PROFILE.seed_bits + 7) // 8  # 6,208 (49,663 bits)
-PAD_BYTES = PROFILE.output_bytes  # 64
+SEED_BYTES = (PROFILE.seed_bits + 7) // 8  # 6,240 (49,919 bits)
+RECORD_BYTES = record_mac.RECORD_BYTES
 STORAGE_CAP = 6_250  # 50,000 bits
 RECORD = b"PSIC testbed record v1 | 192-bit key -> 512-bit pad | used once."
-assert len(RECORD) == PAD_BYTES
+assert len(RECORD) == RECORD_BYTES
 
 MAGIC = b"PSICBC01"
 ROUND_ID_BYTES = 16
@@ -204,23 +202,19 @@ def vector_seed(i: int) -> bytes:
 
 
 def vector(i: int) -> dict:
-    """Published test vector `i` (see scripts/testbed_vectors.json)."""
+    """Public verification digests for deterministic profile-3 vector i."""
     key, payload, seed = vector_key(), vector_payload(i), vector_seed(i)
-    offsets = block_offsets(key)
-    sample = sample_blocks(key, lambda o, n: payload[o : o + n], profile=PROFILE)
+    sample = sample_blocks(key, lambda o, n: payload[o:o+n], profile=PROFILE)
     pad = derive_pad(sample, seed)
+    ct = xor(RECORD, pad[:RECORD_BYTES])
+    msg = dict(type="CIPHERTEXT", profile=PROFILE_ID, round=vector_round_id(i).hex(),
+               key_slot=0, key_epoch="0", key_mode="reuse", ciphertext=ct.hex())
+    tag = bytes.fromhex(record_mac.record_tag(pad[RECORD_BYTES:], msg, seed))
     return {
         "index": i,
-        "round_id": vector_round_id(i).hex(),
-        "key": key.hex(),
         "broadcast_sha256": sha256(payload).hex(),
-        "frame_sha256": sha256(frame_prefix(vector_round_id(i), payload)).hex(),
-        "block_offsets": [o for o, _ in offsets],
-        "sample_sha256": sha256(sample).hex(),
-        "seed_sha256": sha256(seed).hex(),
-        "pad": pad.hex(),
-        "record": RECORD.hex(),
-        "ciphertext": xor(RECORD, pad).hex(),
+        "ciphertext_sha256": sha256(ct).hex(),
+        "tag_sha256": sha256(tag).hex(),
     }
 
 
@@ -948,7 +942,7 @@ def recorder_recover(entry: dict, key: bytes) -> dict:
         via_replay = True
     plaintext = None
     if sample is not None and entry["seed"] is not None and entry["ciphertext"] is not None:
-        plaintext = xor(entry["ciphertext"], derive_pad(sample, entry["seed"])).hex()
+        plaintext = xor(entry["ciphertext"], derive_pad(sample, entry["seed"])[:RECORD_BYTES]).hex()
     return {"held_blocks": held, "via_replay": via_replay, "plaintext": plaintext}
 
 
@@ -1048,17 +1042,20 @@ def participant_round(ctrl: Conn, opened: dict, args, keys: list[bytes] | None,
 
     def accept_ciphertext(msg: dict) -> None:
         nonlocal state, reason, carry
-        ct = bytes.fromhex(msg["ciphertext"])
-        if msg["seed"] != sha256(seed).hex() or len(ct) != PAD_BYTES:
-            state, reason = "aborted", "authentic ciphertext for a different seed"
-            return
         inputs = (rid, carry.payload_digest, sha256(seed))
         conflict = ledger.conflict(*inputs)
         if conflict:
             state, reason = "aborted", f"duplicate: {conflict}"
             return
-        ledger.consume(*inputs, one_use_key=index if one_use else None)  # before release
-        plaintext = xor(ct, derive_pad(carry.data, seed)).hex()
+        # A failed attempt also spends the slot across restarts.
+        ledger.consume(*inputs, one_use_key=index if one_use else None)
+        pad = derive_pad(carry.data, seed)
+        carry = None
+        if msg.get("seed") != inputs[2].hex() or not record_mac.verifies(pad[RECORD_BYTES:], msg, seed):
+            state, reason = "aborted", "ciphertext rejected: bad tag or seed"
+            res["alarms"].append(reason)
+            return
+        plaintext = xor(bytes.fromhex(msg["ciphertext"]), pad[:RECORD_BYTES]).hex()
         journal(args.journal, "accept", rid.hex(), inputs[2].hex())
         res["events"]["accept"] += 1
         res["plaintext"] = plaintext
@@ -1066,7 +1063,6 @@ def participant_round(ctrl: Conn, opened: dict, args, keys: list[bytes] | None,
         now = time.monotonic()
         res["latency_ms"] = round(1000 * (now - t_seed), 3)  # seed arrival -> accepted
         res["ct_to_accept_ms"] = round(1000 * (now - (t_ct or now)), 3)
-        carry = None
         state = "done"
 
     while True:
@@ -1109,18 +1105,24 @@ def participant_round(ctrl: Conn, opened: dict, args, keys: list[bytes] | None,
                 if role == "alice":
                     inputs = (rid, carry.payload_digest, sha256(seed))
                     ledger.consume(*inputs, one_use_key=index if one_use else None)  # write-ahead
-                    ct = xor(RECORD, derive_pad(carry.data, seed))
+                    pad = derive_pad(carry.data, seed)
+                    ct = xor(RECORD, pad[:RECORD_BYTES])
                     carry = None  # drop the sample: the pad is spent
-                    res["ciphertext"] = ct.hex()
                     res["pad_inputs"] = [x.hex() for x in inputs]
                     # The broadcast digest stays local: recorders get only the
                     # round id, seed, ciphertext (and key, in tests).
                     out = {"type": "CIPHERTEXT", "profile": PROFILE_ID, "round": rid.hex(),
                            "seed": inputs[2].hex(), "ciphertext": ct.hex(),
                            "key_slot": index, "key_epoch": args.key_epoch, "key_mode": key_mode}
+                    try:
+                        out["tag"] = record_mac.record_tag(pad[RECORD_BYTES:], out, seed)
+                    except ValueError as exc:
+                        state, reason = "aborted", str(exc)
+                        continue
+                    res["ciphertext"] = ct.hex()
                     journal(args.journal, "emit", rid.hex(), inputs[2].hex())
                     res["events"]["emit"] += 1
-                    ctrl.send(net.seal(out, creds["alice-bob"], "ciphertext alice->bob", net.CT_FIELDS))
+                    ctrl.send(out)
                     state = "done"
                 elif role == "bob" and pending_ct is not None:
                     accept_ciphertext(pending_ct)
@@ -1141,22 +1143,19 @@ def participant_round(ctrl: Conn, opened: dict, args, keys: list[bytes] | None,
                 continue
             if role != "bob":
                 continue
-            if not net.opens(msg, creds.get("alice-bob"), "ciphertext alice->bob", net.CT_FIELDS):
-                res["alarms"].append("ciphertext rejected: bad tag")
-                continue
-            if msg["round"] != rid.hex() or msg.get("profile") != PROFILE_ID:
-                res["alarms"].append("authentic ciphertext for another round ignored")
+            if msg.get("round") != rid.hex() or msg.get("profile") != PROFILE_ID:
+                res["alarms"].append("ciphertext for another round ignored")
                 continue
             if not net.matches_schedule(msg, index, args.key_epoch, key_mode):
-                res["alarms"].append("authentic ciphertext names another key schedule")
+                res["alarms"].append("ciphertext names another key schedule")
                 if state in ("committed", "seeded"):
-                    state, reason = "aborted", "authenticated ciphertext for a different key schedule"
+                    state, reason = "aborted", "ciphertext for a different key schedule"
                 continue
             if state == "committed":  # arrived before the seed: hold it
                 if pending_ct is None:
                     pending_ct, t_ct = msg, time.monotonic()
                 elif pending_ct != msg:
-                    state, reason = "aborted", "two different authentic ciphertexts"
+                    state, reason = "aborted", "two different ciphertext candidates"
                 continue
             if state == "seeded":
                 t_ct = time.monotonic()
@@ -1396,10 +1395,10 @@ class Coordinator:
 
     Key schedules (test-only disclosure to the recorders):
     * one-use: every round has its own independently drawn key, disclosed
-      right after that round's commitments (independent `stratified_bsm`
+      right after that round's commitments (independent `RecordMAC.record_bsm`
       trials);
     * reuse: one key for every round, disclosed only after the final
-      commitment (`KeyReuse.stratified_reuse`).
+      commitment (`RecordMAC.record_reuse`).
     """
 
     def __init__(self, listen: str, keys: list[bytes] | None, key_mode: str, disclose: bool,
@@ -1598,11 +1597,9 @@ class Coordinator:
                 to_bob = [alice_out, alice_out]
             elif act == "replay-old" and "ct" in self.prev:
                 to_bob = [self.prev["ct"], alice_out]
-        if act == "forge":
-            forged = {"type": "CIPHERTEXT", "profile": PROFILE_ID, "round": rid.hex(),
-                      "seed": sha256(seed or b"").hex(), "ciphertext": secrets.token_hex(PAD_BYTES),
-                      "tag": secrets.token_hex(32)}
-            to_bob = [forged] + to_bob
+        if act == "forge" and alice_out:
+            # Present a wrong tag for this context before its valid copy.
+            to_bob.insert(0, dict(alice_out, tag=_flip_hex(alice_out["tag"], rng)))
         for m in to_bob:
             self.send("bob", m)
         for m in delayed:  # Bob's seed after the ciphertext (reordering)
@@ -1663,8 +1660,8 @@ class Coordinator:
 # --------------------------------------------------------------------------
 
 SCENARIOS = ("clean", "early-seed", "wrong-round-seed", "double-seed", "truncate", "bob-loss",
-             "replay", "restart-alice", "replay-frame", "overflow", "leak-replay", "slot-mismatch", "invalid-slot")
-REPLAY_SCENARIOS = ("replay", "restart-alice", "replay-frame")
+             "replay", "restart-alice", "restart-bob-reject", "replay-frame", "overflow", "leak-replay", "slot-mismatch", "invalid-slot")
+REPLAY_SCENARIOS = ("replay", "restart-alice", "restart-bob-reject", "replay-frame")
 
 
 def make_plans(scenario: str, rounds: int, vectors: bool, key_mode: str) -> list[Plan]:
@@ -1685,10 +1682,13 @@ def make_plans(scenario: str, rounds: int, vectors: bool, key_mode: str) -> list
     elif scenario == "truncate":
         plans = [fresh(0)]
         plans[0].truncate_payload = BROADCAST_BYTES // 2
-    elif scenario in ("replay", "restart-alice"):
+    elif scenario in ("replay", "restart-alice", "restart-bob-reject"):
         first = fresh(0)
         if scenario == "restart-alice":
             first.kill = ("alice", "after-emit")
+        if scenario == "restart-bob-reject":
+            first.faults = {"ct": "forge"}
+            first.kill = ("bob", "after-accept")
         # second round reuses the round id, the broadcast and the seed
         plans = [first, Plan(1, first.round_id, mode, seed=None, replay_payload=True)]
     elif scenario == "replay-frame":
@@ -1914,7 +1914,7 @@ def evaluate(scenario: str, reports: list[dict], events: list[dict],
                   (n_c == len(reports)) if tried else None,
                   f"{n_c}/{len(reports)} rounds" if tried else "untested: no key disclosure")
         if reports[0]["mode"] == "vector":
-            ok = all(r["alice"]["ciphertext"] == vector(r["index"])["ciphertext"] for r in reports)
+            ok = all(sha256(bytes.fromhex(r["alice"]["ciphertext"])).hex() == vector(r["index"])["ciphertext_sha256"] for r in reports)
             check("ciphertexts match the published test vectors", ok)
         live = [r for r in reports if r["mode"] == "live"]
         if live:
@@ -1942,7 +1942,8 @@ def evaluate(scenario: str, reports: list[dict], events: list[dict],
         check("Alice still emitted her ciphertexts", sum(ct_count(r) for r in reports) == len(reports))
     if scenario in REPLAY_SCENARIOS:
         first, second = res[0], res[1]
-        check("round 1 delivered the record", bool(first["bob"].get("record_ok")))
+        if scenario != "restart-bob-reject":
+            check("round 1 delivered the record", bool(first["bob"].get("record_ok")))
         check("the replayed round produced no ciphertext", ct_count(reports[1]) == 0,
               f"Alice: {second['alice']['reason']}")
         check("the replayed round produced no accepted plaintext", not second["bob"].get("accepted"),
@@ -1950,6 +1951,11 @@ def evaluate(scenario: str, reports: list[dict], events: list[dict],
         if scenario == "restart-alice":
             check("Alice was restarted after emitting round 1's ciphertext",
                   first["alice"]["status"] == "killed")
+    if scenario == "restart-bob-reject":
+        check("Bob refused the valid copy after the failed attempt", not accepted
+              and "ciphertext rejected: bad tag or seed" in res[0]["bob"]["alarms"])
+        check("Bob reloaded the consumed round after restart",
+              res[0]["bob"]["status"] == "killed" and res[1]["bob"]["reason"] == "round already consumed")
     if scenario == "invalid-slot":
         before, after = (r["bob"] for r in res)
         check("invalid slot refused without storing or accepting", before["reason"] == "invalid sampling-key slot"
@@ -1957,8 +1963,8 @@ def evaluate(scenario: str, reports: list[dict], events: list[dict],
         check("same Bob recovered the next round", before["pid"] == after["pid"] and after["record_ok"])
     if scenario == "slot-mismatch":
         expect = ["authenticated seed for a different key schedule",
-                  "authenticated ciphertext for a different key schedule",
-                  "authenticated ciphertext for a different key schedule"]
+                  "ciphertext for a different key schedule",
+                  "ciphertext for a different key schedule"]
         got = [x["bob"]["reason"] for x in res]
         check("Bob accepted nothing when a receiver committed under another key slot", not accepted)
         check("each disagreement was caught by the authenticated slot binding", got == expect, str(got))
@@ -2081,17 +2087,17 @@ def render(reports: list[dict], checks, scenario: str, vectors: bool, key_mode: 
                          "the final commitment (test only)"}[key_mode]
     transport = reports[0]["transport"] if reports else "?"
     lines = [
-        "PSIC testbed: 192-bit key -> 512-bit pad (Lean: StratifiedKey512.stratified_bsm"
-        + (", stratified_reuse)" if key_mode == "reuse" else ")"),
+        "PSIC testbed: 192-bit key -> 768 extracted bits (Lean: StratifiedKey768.stratified_extractsQ"
+        + ")",
         f"broadcast {BROADCAST_BYTES:,} B/round over "
         + (f"UDP multicast ({DATAGRAMS} authenticated datagrams)" if transport == "multicast"
            else f"TCP fan-out (frame {FRAME_BYTES:,} B, authenticated)")
-        + f", public seed {SEED_BYTES:,} B, record {PAD_BYTES} B, recorder cap {STORAGE_CAP:,} B",
+        + f", public seed {SEED_BYTES:,} B, record {RECORD_BYTES} B, recorder cap {STORAGE_CAP:,} B",
         f"scenario: {scenario}; mode: "
         + ("TEST VECTORS (deterministic: broadcasts and seeds are replayable from public labels)"
            if vectors else "live (broadcasts from os randomness, never written to disk; seed drawn after close)"),
         f"keys: {schedule}",
-        "seed and ciphertext: HMAC-authenticated under credentials independent of the sampling key",
+        "broadcast and seed: HMAC; ciphertext: one-time masked polynomial tag",
         "recorders receive after commitment: round id, seed, ciphertext (and the key, in tests)",
         "",
     ]
@@ -2391,11 +2397,11 @@ def coordinator_main(args) -> int:
 
 
 def vectors_main(args) -> int:
-    data = {"profile": "StratifiedKey512: 48 rows x 16 blocks x 128 bytes, 512-bit Toeplitz pad",
+    data = {"profile": "StratifiedKey768: 48 rows x 16 blocks x 128 bytes, 768-bit Toeplitz pad",
             "label": VECTOR_LABEL.decode(),
             "derivation": "SHAKE256(label + ' | ' + name), names: 'sampling key', "
                           "'round id <i>', 'broadcast <i>', 'public seed <i>'",
-            "frame": "magic 'PSICBC01' | profile 0x02 | round id (16) | length u32be | "
+            "frame": "magic 'PSICBC01' | profile 0x03 | round id (16) | length u32be | "
                      "broadcast | SHA-256 of all preceding bytes",
             "vectors": [vector(i) for i in range(args.count)]}
     text = json.dumps(data, indent=1) + "\n"
@@ -2524,6 +2530,8 @@ def main(argv: list[str] | None = None) -> int:
     g.add_argument("--keys", type=int, default=0, help="also write N sampling keys for alice and bob")
 
     args = ap.parse_args(argv)
+    if hasattr(args, "key_epoch") and len(args.key_epoch.encode("utf-8")) > 255:
+        ap.error("--key-epoch exceeds 255 UTF-8 bytes")
     if args.cmd == "participant":
         args.name = args.name or (args.role if args.role != "recorder" else "recorder-bounded")
         if args.role in HONEST and not (args.key_file and args.ledger and args.creds):

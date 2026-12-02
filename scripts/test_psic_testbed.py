@@ -52,7 +52,7 @@ def jitter_reader(data: bytes, rng: random.Random):
 
 class ByteAgreement(unittest.TestCase):
     def test_published_vectors(self):
-        published = json.loads((HERE / "testbed_vectors.json").read_text())
+        published = json.loads((HERE / "testbed_vectors_v3.json").read_text())
         self.assertEqual(len(published["vectors"]), 3)
         for v in published["vectors"]:
             self.assertEqual(v, tb.vector(v["index"]))
@@ -62,7 +62,7 @@ class ByteAgreement(unittest.TestCase):
         payload, seed = tb.vector_payload(0), tb.vector_seed(0)
         frame = tb.build_frame(rid, payload)
         ref = sample_blocks(key, lambda o, n: payload[o : o + n], profile=PAD_512)
-        expected_ct = tb.vector(0)["ciphertext"]
+        expected_ct = tb.vector(0)["ciphertext_sha256"]
         for chunk in (1, 7, 127, 128, 129, 1000, 1460, 4096, 65536, tb.FRAME_BYTES):
             with self.subTest(chunk=chunk):
                 out = tb.storage_phase(reader(frame), chunk, "honest", key)
@@ -70,8 +70,8 @@ class ByteAgreement(unittest.TestCase):
                 carry = tb.parse_carry(out.carry)
                 self.assertEqual(carry.data, ref)
                 self.assertEqual((carry.round_id, carry.payload_digest), (rid, tb.sha256(payload)))
-                pad = extract_pad(carry.data, seed, profile=PAD_512)
-                self.assertEqual(tb.xor(tb.RECORD, pad).hex(), expected_ct)
+                pad = extract_pad(carry.data, seed, profile=tb.PROFILE)[:tb.RECORD_BYTES]
+                self.assertEqual(tb.sha256(tb.xor(tb.RECORD, pad)).hex(), expected_ct)
         rng = random.Random(1)
         for chunk in (300, 5000):
             out = tb.storage_phase(jitter_reader(frame, rng), chunk, "honest", key)
@@ -211,39 +211,56 @@ class Datagrams(unittest.TestCase):
 
 
 class Authentication(unittest.TestCase):
-    def test_seal_binds_every_field_and_direction(self):
-        key = secrets.token_bytes(32)
-        msg = {"type": "CIPHERTEXT", "profile": 2, "round": "ab" * 16, "seed": "cd" * 32,
-               "ciphertext": "ef" * 64, "key_slot": 7, "key_epoch": "0", "key_mode": "one-use"}
-        sealed = net.seal(msg, key, "ciphertext alice->bob", net.CT_FIELDS)
-        self.assertTrue(net.opens(sealed, key, "ciphertext alice->bob", net.CT_FIELDS))
-        self.assertIn("key_slot", net.CT_FIELDS)
-        self.assertIn("key_slot", net.SEED_FIELDS)
-        for f in net.CT_FIELDS:
-            v = sealed[f]
-            altered = dict(sealed, **{f: v + 1 if isinstance(v, int) else ("1" if f == "key_epoch" else "00" + v[2:])})
-            self.assertFalse(net.opens(altered, key, "ciphertext alice->bob", net.CT_FIELDS), f)
-        self.assertFalse(net.opens(sealed, key, "ciphertext bob->alice", net.CT_FIELDS))
-        self.assertFalse(net.opens(sealed, secrets.token_bytes(32), "ciphertext alice->bob", net.CT_FIELDS))
-        self.assertFalse(net.opens(dict(sealed, tag=None), key, "ciphertext alice->bob", net.CT_FIELDS))
+    def test_record_tag_and_wire_limits(self):
+        import record_mac as mac
+        material = (17).to_bytes(16, "big") + (29).to_bytes(16, "big")
+        seed = bytes(tb.SEED_BYTES)
+        msg = dict(type="CIPHERTEXT", profile=3, round="11"*16, key_slot=7,
+                   key_epoch="lab", key_mode="one-use", ciphertext="01"*64)
+        msg["tag"] = mac.record_tag(material, msg, seed)
+        self.assertTrue(mac.verifies(material, msg, seed))
+        for field, value in dict(type="SEED", profile=2, round="12"*16, key_slot=8,
+                                 key_epoch="lab2", key_mode="reuse", ciphertext="02"*64,
+                                 tag="A"*32).items():
+            self.assertFalse(mac.verifies(material, dict(msg, **{field: value}), seed), field)
+        self.assertFalse(mac.verifies(material, msg, seed[:-1] + b"1"))
+        self.assertFalse(mac.verifies(material, dict(msg, key_epoch="a"*256), seed))
+        for offset in (0, 16):
+            invalid = bytearray(material)
+            invalid[offset:offset+16] = (2*mac.PRIME).to_bytes(16, "big")
+            self.assertFalse(mac.verifies(invalid, msg, seed))
+        self.assertEqual(mac.field_key((2*mac.PRIME-1).to_bytes(16, "big")), mac.PRIME-1)
+        self.assertEqual(mac.field_key(mac.PRIME.to_bytes(16, "big")), 0)
+        self.assertEqual(mac.MAX_DEGREE, 441)
 
-    def test_authentic_context_must_match_local_key_mode(self):
+    def test_vector_tag_against_direct_polynomial(self):
+        import record_mac as mac
+        v = json.loads((HERE / "testbed_vectors_v3.json").read_text())["vectors"][0]
+        payload, seed = tb.vector_payload(0), tb.vector_seed(0)
+        sample = sample_blocks(tb.vector_key(), lambda o, n: payload[o:o+n], profile=tb.PROFILE)
+        pad = tb.derive_pad(sample, seed)
+        data = (b"PSIC/record/alice-to-bob/v3" + bytes([3]) + tb.vector_round_id(0)
+                + bytes(8) + bytes([1, 1]) + b"0" + seed + tb.xor(tb.RECORD, pad[:64]) + b"\x01")
+        x = int.from_bytes(pad[64:80], "big") % mac.PRIME
+        mask = int.from_bytes(pad[80:96], "big") % mac.PRIME
+        digits = [int.from_bytes(data[i:i+15], "little") for i in range(0, len(data), 15)]
+        expected = (mask + sum(a * pow(x, i+1, mac.PRIME) for i, a in enumerate(digits))) % mac.PRIME
+        self.assertEqual(tb.sha256(expected.to_bytes(16, "big")).hex(), v["tag_sha256"])
+
+    def test_seed_tags_bind_the_schedule(self):
         key = secrets.token_bytes(32)
-        fields = {"profile": 2, "round": "11" * 16, "seed": "22" * 32,
-                  "key_slot": 0, "key_epoch": "lab", "key_mode": "one-use"}
-        for context, bound in (("seed beacon->bob", net.SEED_FIELDS),
-                               ("ciphertext alice->bob", net.CT_FIELDS)):
-            self.assertIn("key_mode", bound)
-            msg = net.seal(dict(fields, ciphertext="33" * 64), key, context, bound)
-            self.assertTrue(net.opens(msg, key, context, bound))
-            self.assertTrue(net.matches_schedule(msg, 0, "lab", "one-use"))
-            self.assertFalse(net.matches_schedule(msg, 0, "lab", "reuse"))
+        fields = dict(profile=3, round="11"*16, seed="22"*32,
+                      key_slot=0, key_epoch="lab", key_mode="one-use")
+        msg = net.seal(fields, key, "seed beacon->bob", net.SEED_FIELDS)
+        self.assertTrue(net.opens(msg, key, "seed beacon->bob", net.SEED_FIELDS))
+        self.assertFalse(net.opens(dict(msg, key_mode="reuse"), key, "seed beacon->bob", net.SEED_FIELDS))
+        self.assertFalse(net.matches_schedule(msg, 0, "lab", "reuse"))
 
     def test_role_credentials_are_exclusive_and_distinct(self):
         with tempfile.TemporaryDirectory() as d:
             path = net.keygen(d)["bob"]
             original = json.loads(path.read_text())
-            for link in ("beacon-alice", "alice-bob"):
+            for link in ("beacon-alice", "unrelated"):
                 with self.subTest(link=link):
                     data = dict(original, keys=dict(original["keys"]))
                     data["keys"][link] = data["keys"]["broadcast"]
@@ -254,7 +271,7 @@ class Authentication(unittest.TestCase):
     def test_required_credentials(self):
         with tempfile.TemporaryDirectory() as d:
             paths = net.keygen(d)
-            self.assertEqual(set(net.require_creds(paths["bob"], "bob")), {"broadcast", "beacon-bob", "alice-bob"})
+            self.assertEqual(set(net.require_creds(paths["bob"], "bob")), {"broadcast", "beacon-bob"})
             with self.assertRaises(ValueError):
                 net.require_creds(paths["alice"], "bob")  # another role's file
             data = json.loads(Path(paths["bob"]).read_text())
@@ -293,8 +310,8 @@ class Authentication(unittest.TestCase):
             held = {role: set(net.load_creds(p)) for role, p in paths.items()}
             self.assertEqual(held, {"broadcaster": {"broadcast"},
                                     "coordinator": {"beacon-alice", "beacon-bob"},
-                                    "alice": {"broadcast", "beacon-alice", "alice-bob"},
-                                    "bob": {"broadcast", "beacon-bob", "alice-bob"}})
+                                    "alice": {"broadcast", "beacon-alice"},
+                                    "bob": {"broadcast", "beacon-bob"}})
             for p in paths.values():
                 self.assertEqual(stat.S_IMODE(os.stat(p).st_mode), 0o600)
             # The coordinator relays the ciphertext but cannot forge one.
@@ -526,14 +543,14 @@ class EndToEnd(unittest.TestCase):
     def test_vectors_with_other_chunk_sizes(self):
         report = self.assert_passes("--vectors", "--rounds", "2", "--alice-chunk", "7",
                                     "--bob-chunk", "65536", "--send-chunk", "333")
-        published = json.loads((HERE / "testbed_vectors.json").read_text())["vectors"]
+        published = json.loads((HERE / "testbed_vectors_v3.json").read_text())["vectors"]
         for r, v in zip(report["reports"], published):
-            self.assertEqual(r["alice"]["ciphertext"], v["ciphertext"])
+            self.assertEqual(tb.sha256(bytes.fromhex(r["alice"]["ciphertext"])).hex(), v["ciphertext_sha256"])
             self.assertEqual(r["broadcast"], v["broadcast_sha256"])
 
     def test_fault_scenarios_fail_closed(self):
         for scenario in ("early-seed", "wrong-round-seed", "double-seed", "truncate", "bob-loss",
-                         "replay", "restart-alice", "replay-frame", "overflow", "slot-mismatch"):
+                         "replay", "restart-alice", "restart-bob-reject", "replay-frame", "overflow", "slot-mismatch"):
             for transport in ("multicast", "tcp"):
                 with self.subTest(scenario=scenario, transport=transport):
                     self.assert_passes("--scenario", scenario, "--transport", transport)

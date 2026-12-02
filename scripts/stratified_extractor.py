@@ -37,6 +37,8 @@ class Profile:
 PAD_256 = Profile(rows=40, column_bits=5, block_bytes=96, output_bytes=32)
 PAD_512 = Profile(rows=48, column_bits=4, block_bytes=128, output_bytes=64)
 
+PAD_768 = Profile(rows=48, column_bits=4, block_bytes=128, output_bytes=96)
+
 # Original module constants describe the default profile.
 ROWS = PAD_256.rows
 COLUMNS = PAD_256.columns

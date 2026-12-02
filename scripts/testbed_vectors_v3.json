@@ -1,0 +1,26 @@
+{
+ "profile": "StratifiedKey768: 48 rows x 16 blocks x 128 bytes, 768-bit Toeplitz pad",
+ "label": "PSIC testbed v1",
+ "derivation": "SHAKE256(label + ' | ' + name), names: 'sampling key', 'round id <i>', 'broadcast <i>', 'public seed <i>'",
+ "frame": "magic 'PSICBC01' | profile 0x03 | round id (16) | length u32be | broadcast | SHA-256 of all preceding bytes",
+ "vectors": [
+  {
+   "index": 0,
+   "broadcast_sha256": "44e9a23ecb562c59aa5a445e691b08c4d27b881dcf10d0cf022b0d163a969e60",
+   "ciphertext_sha256": "fc4f60664e22c87ef9c7bf0c1d857b0e1d772a13624a76645c7446dfae747c10",
+   "tag_sha256": "a3fbf7ed90a0d77cbe2c8b4143eec5e30adb6e65e425845f458fce1c3ac57d71"
+  },
+  {
+   "index": 1,
+   "broadcast_sha256": "cb31748e47e683fb08afd6548765911d5cc833a62c1427d0086844d0f0105f32",
+   "ciphertext_sha256": "665763e8af5eba83887e0060d5e7d5f427be7f62e234793cf3aacaf945660562",
+   "tag_sha256": "c90cbd17f4081e34c79139040264b9cd83f88cd33ddad7669a722fa58aac4884"
+  },
+  {
+   "index": 2,
+   "broadcast_sha256": "00afa2ced4fd6e35713c1692de2a7bf2351ddf4a1a903e30ef06d25273e6bc44",
+   "ciphertext_sha256": "0fdfd268599041da1ccd3b1cf26829bf60296592c4c5ac1d05d7658654531a50",
+   "tag_sha256": "6b48b1c0503cda9fdc6d0d0c36848a276972c797c6b8276d0751b55761ba58e9"
+  }
+ ]
+}

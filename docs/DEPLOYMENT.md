@@ -141,4 +141,4 @@ So a pilot should do the following:
 * **Physical entropy and channelization.** Neither was measured or built. They are the two engineering prerequisites the table exposes.
 * **Adversary storage estimates.** The budgets are inputs, not claims about any real adversary.
 * **Quantum memory at deployment scale.** `QuantumStorage` gives the dimension bound for any sampler: *(P₀ − P₁)² ≤ 2^ℓ · d · F / |Ω|*, where *F/|Ω| = 2^−(sample bits)*. Against *q* qubits it therefore needs about *q + ℓ + 256* sampled bits, which is far more than these profiles' 40,960–2.2 million. These profiles are classical-storage results.
-* **Integrity.** The pad is still a one-time pad. An information-theoretic MAC would need extra pad bits per round (roadmap item 3).
+* **Integrity.** The deployment profiles above certify 512 output bits. The [authenticated lab profile](TESTBED.md#record-authentication) certifies 768 output bits. Extending that record MAC to the larger profiles requires certifying their extra 256 bits per round.

@@ -101,6 +101,8 @@ def main():
                         help="required number of physical-trial rounds (default: 100)")
     parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args()
+    if args.expected_rounds < 1:
+        parser.error("--expected-rounds must be positive")
     paths = {"run": args.run, "alice": args.alice_journal, "bob": args.bob_journal}
     if args.output.resolve() in {p.resolve() for p in paths.values()}:
         parser.error("choose a separate output file to preserve the evidence")
