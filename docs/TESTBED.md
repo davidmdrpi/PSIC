@@ -1,6 +1,6 @@
-# Two-receiver testbed (192-bit key → 512-bit pad)
+# Two-receiver testbed (192-bit key, 64-byte authenticated records)
 
-**What this is.** This is an executable, falsifiable run of the protocol that `StratifiedKey512.stratified_bsm` (one use) and `StratifiedKey512.stratified_reuse` (one key over fresh broadcasts) are about.
+Wire profile 3 extracts 768 bits per broadcast. The first 512 encrypt the record and the remaining 256 authenticate it. See [Record authentication](#record-authentication) for the one-attempt theorem and wire encoding.
 
 1. A broadcaster sends a fresh 125,000-byte broadcast over a one-way UDP multicast link.
 2. Alice and Bob each keep only the 48 blocks their shared 24-byte key selects. A bounded recorder keeps at most 6,250 bytes.
@@ -47,9 +47,9 @@ One round:
 2. Each receiver's **gate** starts a storage-phase child process. The child joins the multicast group, signals *joined* with one byte, receives and verifies the round's datagrams, and writes its carry to stdout. Then it exits. Once every child has joined, the coordinator tells the broadcaster `GO`.
 3. The gate counts the child's output and enforces the cap. It replies `COMMIT {status, reason, carried_bytes, composition, storage_closed, reception stats}`. If any control message arrives while the child is still running, the gate aborts the round.
 4. All commits are in and the broadcaster has reported `SENT`, so storage is closed. The coordinator sends `PROBE`, and each recorder listens for the round's broadcast again. Nothing may arrive.
-5. The coordinator draws the seed with `secrets.token_bytes(6208)` and sends `SEED {profile, round, seed, key_slot, key_epoch, key_mode}`, authenticated separately to Alice and to Bob. The recorders get the same seed unauthenticated.
-6. Alice verifies the seed's tag and checks her ledger. She appends the round, broadcast digest and seed digest (fsync) **before** computing and sending `CIPHERTEXT {profile, round, seed digest, ciphertext, key_slot, key_epoch, key_mode}`, which is authenticated under the Alice–Bob key.
-7. The coordinator relays the ciphertext to Bob and the recorders. Bob verifies the tag and the bindings, records the ciphertext in his ledger, and only then releases the plaintext. A ciphertext that arrives before Bob's seed is held until the seed arrives.
+5. The coordinator draws the seed with `secrets.token_bytes(6240)` and sends `SEED {profile, round, seed, key_slot, key_epoch, key_mode}`, authenticated separately to Alice and to Bob. The recorders get the same seed unauthenticated.
+6. Alice verifies the seed's tag and checks her ledger. She appends the round, broadcast digest and seed digest (fsync) **before** computing and sending `CIPHERTEXT {profile, round, seed digest, ciphertext, key_slot, key_epoch, key_mode}`, with a one-time polynomial tag.
+7. The coordinator relays the ciphertext to Bob and the recorders. Bob checks the public schedule, consumes the round in his durable ledger, then verifies the tag before releasing plaintext. A ciphertext that arrives before Bob's seed is held until the seed arrives.
 8. Test only: keys are disclosed to the recorders on the schedule below, and each recorder tries to recover the record.
 
 The coordinator also uses lab-plane messages (`OPEN`, `SYNC`, `CLOSE`, `RESULT`) to orchestrate and observe. These exist only in the harness and are never subjected to faults. `SYNC` returns once a participant has processed everything sent before it, so the coordinator never has to guess what a dropped or rejected message caused.
@@ -62,15 +62,33 @@ The coordinator also uses lab-plane messages (`OPEN`, `SYNC`, `CLOSE`, `RESULT`)
 |---|---|---|
 | `broadcast` | broadcaster, alice, bob | every broadcast datagram (or TCP frame) |
 | `beacon-alice` / `beacon-bob` | coordinator and that receiver | the public seed, binding the profile, round id, seed, key slot, epoch and key-use mode |
-| `alice-bob` | alice, bob | the ciphertext, end to end, binding the profile, round id, seed digest, ciphertext, key slot, epoch and key-use mode |
 
 Every role validates its credentials file before it starts (`require_creds`). The file must be for that role, contain exactly the links assigned to that role, and use a distinct 32-byte key for each link. An honest receiver with a gap refuses to run, and an honest storage child refuses to parse an unauthenticated broadcast. That path is for recorders only.
 
-The coordinator relays the ciphertext but does not hold `alice-bob`. It can drop or replay a ciphertext, but it cannot forge or alter one. Tags are HMAC-SHA256 with domain separation (`PSIC-testbed/2|<context>|…`) and constant-time comparison. Integrity is therefore computational.
+Profile 3 uses HMAC-SHA256 for the broadcast and late seed. Updated receivers can read an older credentials file containing the retired Alice–Bob link. All participants need the same wire profile.
 
-**Why the tags do not touch the confidentiality statement.**
-* Broadcast tags are computed from the broadcast and an independent key. They are sent *during* the storage phase, so a recorder that wants them must store them like any other broadcast byte. Storage stays a (randomized) function of the broadcast, and the Lean theorem holds for each fixed value of the independent key.
-* Seed and ciphertext tags are functions of public values (round id, seed, ciphertext) and independent keys. They reveal nothing about the broadcast beyond the ciphertext itself.
+### Record authentication
+
+The 96-byte Toeplitz output provides 64 encryption bytes, a 16-byte evaluation-point word and a 16-byte mask word. Let $p=2^{127}-1$. Decode each word as a big-endian integer. Values below $2p$ map to their residue modulo $p$, giving exactly two representatives for each field element. Either of the remaining two values aborts the round. With ideal independent words the probability of an honest abort from this check is at most $2^{-126}$. Each field key is fresh even in sampling-key reuse mode.
+
+The tag authenticates these fields in order. Fixed-width integers are big-endian.
+
+| Field | Bytes |
+|---|---:|
+| ASCII `PSIC/record/alice-to-bob/v3` and profile number 3 | 27 + 1 |
+| Round ID and unsigned key slot | 16 + 8 |
+| Mode (0 one-use, 1 reuse), UTF-8 epoch length, epoch | 1 + 1 + 0–255 |
+| Complete public seed, ciphertext and final byte 0x01 | 6,240 + 64 + 1 |
+
+Split the result into consecutive 15-byte little-endian digits $a_i$. The final nonzero byte preserves length, every digit is smaller than $p$, and the length field makes the epoch unambiguous. The tag is the canonical 16-byte big-endian encoding of $m+\sum_i a_i x^{i+1} \pmod p$. Each record has at most 441 digits. The seed digest in the JSON envelope must match the local seed digest. The tag calculation uses every byte of the locally authenticated seed, including the spare high bit that the Toeplitz hash ignores.
+
+For one changed record after one observed tag, `RecordMAC.accepted_substitution` gives an acceptance probability of at most $441/(2^{127}-1)+2^{-129}<2^{-118}$ against at most 50,000 bits of classical storage. The attacker may choose the replacement and claimed tag after seeing the genuine tag. In the ideal experiment each observed tag fixes one mask per point, and at most 441 points solve the resulting nonzero polynomial. Rejected field words contribute zero. The strong-extractor theorem adds the one-round real-to-ideal cost. Lean models the digit vectors and the concrete bijection from the pad bits to the encryption and field words. Python implements framing, parsing, field arithmetic and the durable one-attempt rule. Public profile-3 vector digests cover the broadcast, ciphertext and tag. An independent direct polynomial sum checks the reference tag.
+
+The theorem assumes a uniform broadcast, a fresh independent late seed and the authenticated inputs described above. A lifetime active-forgery bound with adaptive feedback across sampling-key reuse rounds requires a separate composition argument.
+
+Bob records the round in his ledger before checking the first candidate with matching public context. A failed verification spends the attempt. The `restart-bob-reject` scenario sends a bad tag followed by the valid copy, restarts Bob, and checks his refusal to reopen the round.
+
+The 768-bit certificate uses 48 rows, 16 columns, 1,024-bit blocks, heavy threshold 523 and cutoff 102. The public seed is 49,919 bits on a 6,240-byte wire. The receiver samples 6,144 bytes and carries 6,193 bytes across the storage deadline, leaving 57 bytes relative to the 6,250-byte cap. The seed arrives after that deadline.
 
 **Bob cannot silently decrypt with the wrong pad.** His broadcast is authenticated, so it equals Alice's. His seed is authenticated and bound into Alice's ciphertext tag, so it equals hers. His key is the slot the beacon authenticated and Alice's tag names (plus the provisioning epoch, `--key-epoch`). Each receiver checks that slot against the one it actually committed under, and fails closed on any difference. So Alice and Bob have the same key, the same broadcast and the same seed, and therefore the same pad. The `OPEN` message that tells a receiver which slot to use is lab-plane and unauthenticated, but a wrong slot there can only cause an abort. The `slot-mismatch` scenario and the soak's slot faults cover both detection paths.
 
@@ -89,7 +107,7 @@ The coordinator logs every commit and disclosure. The check *no key reached the 
 
 ### What the recorders receive after commitment
 
-Recorders receive only the round id (public header data), the seed, the ciphertext and its tag and, in tests, the key. This matches the distinguisher's inputs in the theorems: the bounded state, the key, and the seed–ciphertext transcript. **No protocol message carries the broadcast digest.** Alice and Bob keep it in their local ledgers, and Bob binds the ciphertext to the round id and seed digest alone. Anything a recorder wants from the broadcast, digest included, has to come out of its own 6,250 bytes.
+Recorders receive the round ID, seed, ciphertext and tag and, in tests, the sampling key. The one-round integrity theorem includes the tag in the attacker's observation. Alice and Bob keep the broadcast digest in their local ledgers. Any digest a recorder retains from the broadcast counts toward its 6,250-byte limit.
 
 ### Harness telemetry and the observer boundary
 
@@ -117,7 +135,7 @@ In the single-host runs, the control connections are loopback TCP sockets betwee
 * **Datagram (≤ 1,267 bytes):** `"PSICDG02"` ‖ profile ‖ round id (16) ‖ index (u16) ‖ count (u16) ‖ offset (u32) ‖ length (u16) ‖ payload (≤ 1,200) ‖ HMAC-SHA256 tag (32). There are 105 datagrams per broadcast.
 * **TCP frame (125,093 bytes; `--transport tcp`):** `"PSICBC01"` ‖ profile ‖ round id ‖ length ‖ broadcast ‖ SHA-256 ‖ HMAC tag.
 * **Carry:** tag (1) ‖ round id (16) ‖ SHA-256 of the broadcast (32) ‖ body. Every byte is counted. For recorders, the join byte is counted too.
-* **Seed and ciphertext:** JSON messages, each carrying a `tag` over its bound fields (`SEED_FIELDS`, `CT_FIELDS` in `psic_net.py`), including the key slot, provisioning epoch and key-use mode. Receivers require all three to match their storage commitment before consuming the ledger. Update the beacon and both receivers together when changing this wire format.
+* **Seed and ciphertext:** JSON messages with a beacon HMAC on the seed and a one-time polynomial tag on the record. Both bind the key slot, epoch and mode.
 
 ## Storage accounting
 
@@ -169,7 +187,7 @@ Each round independently gets either no fault or one or two network faults, at `
 |---|---|
 | broadcast datagrams, per receiver | loss (1%), tampering (1%), duplication (5%), reordering (5%) |
 | seed to Alice or Bob | drop, tamper, duplicate, replay of the previous round's authentic seed, delay past the ciphertext (Bob) |
-| ciphertext to Bob | drop, tamper, duplicate, replay of the previous round's authentic ciphertext, forgery with a random tag |
+| ciphertext to Bob | drop, tamper, duplicate, replay of the previous round's authentic ciphertext, invalid tag followed by the valid copy |
 | key slot (`OPEN`) | one receiver is told a spare slot; the beacon seals either the round's slot or the wrong one |
 | receivers | kill Alice after commitment or after emitting; kill Bob after commitment or after processing the ciphertext; restart with the same ledger |
 
@@ -241,7 +259,7 @@ Run Alice the same way as Bob. Run the recorders with `--role recorder --name re
 ## Not covered
 
 * **Real machines and links.** Real-hardware runs have not been done. The datagram faults are injected on each receiver's path in software.
-* **A lying broadcaster.** The broadcaster is trusted as the randomness source. Within one receiver, two different authentic datagrams for the same slot are detected, and the round aborts. But Alice and Bob verify the same broadcast credential. A broadcaster that multicast *different* authentic broadcasts to them under one round id would give them different pads, and Bob would accept a wrong record. Detecting that would require binding the broadcast digest into Alice's tag, which is side information the confidentiality bound would then have to account for.
+* **A lying broadcaster.** The broadcaster is trusted as the randomness source. Within one receiver, two different authentic datagrams for the same slot are detected, and the round aborts. But Alice and Bob verify the same broadcast credential. A broadcaster that multicast *different* authentic broadcasts to them under one round id would give them different pads, and the one-round authenticity proof would no longer apply. Detecting that would require binding the broadcast digest into Alice's tag, which is side information the confidentiality bound would then have to account for.
 * **Adaptive reuse adversary.** In `reuse` mode, the bounded recorder carries at most one carry forward, but it uses one fixed strategy.
 * **Confidential control plane.** Nothing on the control plane needs secrecy, and nothing is encrypted there.
 

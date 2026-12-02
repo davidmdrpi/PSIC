@@ -9,14 +9,8 @@ the recorders do not hold:
     broadcast       broadcaster, alice, bob       every broadcast datagram / frame
     beacon-alice    coordinator, alice            the public seed sent to Alice
     beacon-bob      coordinator, bob              the public seed sent to Bob
-    alice-bob       alice, bob                    the ciphertext, end to end
 
-The coordinator relays the ciphertext but does not hold `alice-bob`, so it can
-drop or replay a ciphertext but cannot forge or alter one. Integrity is
-computational (HMAC); confidentiality remains the information-theoretic
-statement of the Lean theorems. Tags are functions of public data and keys
-independent of the broadcast's use, and broadcast tags are sent during the
-storage phase, where a recorder must store them like any other broadcast byte.
+The ciphertext uses fresh extracted polynomial-MAC material in profile 3.
 """
 
 from __future__ import annotations
@@ -37,7 +31,6 @@ LINKS = {
     "broadcast": ("broadcaster", "alice", "bob"),
     "beacon-alice": ("coordinator", "alice"),
     "beacon-bob": ("coordinator", "bob"),
-    "alice-bob": ("alice", "bob"),
 }
 CRED_ROLES = ("broadcaster", "coordinator", "alice", "bob")
 TAG_BYTES = 32
@@ -83,6 +76,9 @@ def require_creds(path: str | Path | None, role: str) -> dict[str, bytes]:
         keys = {link: bytes.fromhex(k) for link, k in data["keys"].items()}
     except (ValueError, TypeError):
         raise ValueError(f"{role}: invalid credential encoding") from None
+    # Profile 2 role files may also contain the retired ciphertext credential.
+    if role in ("alice", "bob"):
+        keys.pop("alice-bob", None)
     needed = {link for link, holders in LINKS.items() if role in holders}
     missing = sorted(needed - set(keys))
     if missing:
@@ -127,7 +123,6 @@ def verify(key: bytes | None, context: str, fields: dict, claimed: str | None) -
 # The sampling-key slot (and provisioning epoch) the round uses is bound into
 # both tags, so a receiver that committed under another slot fails closed.
 SEED_FIELDS = ("profile", "round", "seed", "key_slot", "key_epoch", "key_mode")
-CT_FIELDS = ("profile", "round", "seed", "ciphertext", "key_slot", "key_epoch", "key_mode")  # "seed": its SHA-256
 
 
 def matches_schedule(msg: dict, slot: int, epoch: str, mode: str) -> bool:

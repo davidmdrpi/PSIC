@@ -273,7 +273,7 @@ KEM over distinct families.
 ## Testbed
 
 [`docs/TESTBED.md`](docs/TESTBED.md): a two-receiver testbed for the
-192-bit-key → 512-bit-pad profile, with every role in its own process:
+192-bit sampling key and a 768-bit extracted pad for each 64-byte record. Each role runs in its own process.
 
 ```bash
 python3 scripts/psic_testbed.py run                  # live rounds with a full report
@@ -283,10 +283,7 @@ sudo scripts/netns_lab.sh 3                          # every role on its own net
 
 * **Broadcast.** The broadcast goes out as UDP multicast, one way, in
   HMAC-authenticated datagrams.
-* **Authentication.** The public seed is an authenticated beacon, and the
-  ciphertext is authenticated end to end from Alice to Bob, binding the
-  profile, round id, seed digest, ciphertext, sampling-key slot, epoch and use mode. The credentials are independent of
-  the sampling key.
+* **Authentication.** A one-time masked polynomial tag binds the ciphertext, full public seed and key schedule. One changed-record attempt has acceptance probability at most $441/(2^{127}-1)+2^{-129}$ under the one-round bounded-storage model. The broadcast and seed beacon retain HMAC credentials. See the [wire format and proof scope](docs/TESTBED.md#record-authentication).
 * **Storage accounting.** Each run reports exactly what each participant
   carried across the storage deadline. The bounded recorder is capped at
   6,250 bytes. A full-recording control must reconstruct the pad after a
@@ -299,9 +296,7 @@ sudo scripts/netns_lab.sh 3                          # every role on its own net
   kills and restarts the receivers. It checks for zero corrupted or duplicate
   accepted records.
 
-It is a lab harness. The 2^-128 bound comes from the Lean proof, not from the
-testbed, and the 125,000-byte broadcast is small enough for anyone to archive
-outside the lab.
+The 125,000-byte broadcast is small enough to archive outside the lab. The formal bounds assume the stated storage limit.
 
 ## Build
 
