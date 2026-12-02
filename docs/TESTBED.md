@@ -218,32 +218,63 @@ Earlier runs of the same soak, before the slot binding and the journals, gave th
 
 `scripts/netns_lab.sh` (root and iproute2 required) puts each role on its own "host": a Linux network namespace with its own network stack and address (10.77.0.1–6), all joined by a bridge. The broadcast is multicast across the bridge (239.255.80.73:47300). Each host gets only its own credentials file; the keys are disclosed to the recorders only by the coordinator, for the test. The script runs the separately started `coordinator`, `broadcaster` and `participant` commands, the same ones used on real machines. `NamespaceLab` in the tests runs it whenever it has root.
 
-This is one kernel, not separate machines. It exercises addressing, multicast routing across a switch, and the cross-host entry points, but not real link loss, clock skew or a routed network. To run on real hosts on one LAN:
+This is one kernel, not separate machines. It exercises addressing, multicast routing across a switch, and the cross-host entry points, but not real link loss, clock skew or a routed network. The hardware trial below uses the same role commands on independently provisioned machines.
+
+### Physical LAN trial
+
+**Hardware result: pending.** For a rehearsal on one machine use loopback addresses and verify with `--setting rehearsal`. For a physical trial put Alice and Bob on separate machines, enable UDP multicast on their data interfaces, and use a separate private management network or encrypted tunnel for the coordinator connections. Each role needs Python 3, Git and a clean checkout of the same commit. Use a fresh working directory for each role and trial so that journals contain only this run.
+
+On the provisioning host generate the test credentials:
 
 ```bash
-python3 scripts/psic_testbed.py keygen --out creds --keys 100   # then copy each file to its host only
+python3 scripts/psic_testbed.py keygen --out creds --keys 100
 ```
+
+Copy each named credential file to the role that uses it. Alice and Bob share `sampling.keys`; for this **disclosure test** copy it to the trusted coordinator too. Recorders receive neither the key file nor a credential file. Keep the journals, reports and key files on the private management side.
+
+Start the coordinator first. In these commands set `COORD` to the coordinator's management IP and port (for example `10.10.0.1:7400`). On each other host set `DATA_IP` to its local multicast interface IPv4 address. Use one shared multicast group and port, reachable with TTL 1.
 
 ```bash
-python3 scripts/psic_testbed.py coordinator --listen 0.0.0.0:7400 --rounds 100 --creds creds-coordinator.json --disclose-key-file sampling.keys
+python3 scripts/psic_testbed.py coordinator --listen "$COORD" --rounds 100 \
+  --group 239.255.80.73:47300 --creds creds-coordinator.json \
+  --disclose-key-file sampling.keys --trial-metadata --json run.json
 ```
+
+Start each of the following roles on its assigned host. Run the participant command twice, with `ROLE=alice` and `ROLE=bob` respectively.
 
 ```bash
-python3 scripts/psic_testbed.py broadcaster --coordinator COORD:7400 --iface BCAST_IP --creds creds-broadcaster.json
+python3 scripts/psic_testbed.py broadcaster --coordinator "$COORD" --iface "$DATA_IP" \
+  --creds creds-broadcaster.json --trial-metadata
+
+python3 scripts/psic_testbed.py participant --role "$ROLE" --coordinator "$COORD" --iface "$DATA_IP" \
+  --creds "creds-$ROLE.json" --key-file sampling.keys --ledger "$ROLE.ledger" --trial-metadata
+
+python3 scripts/psic_testbed.py participant --role recorder --name recorder-bounded \
+  --coordinator "$COORD" --iface "$DATA_IP" --trial-metadata
+
+python3 scripts/psic_testbed.py participant --role recorder --name recorder-control --strategy full \
+  --coordinator "$COORD" --iface "$DATA_IP" --trial-metadata
 ```
+
+After the roles exit, collect `alice.ledger.events` and `bob.ledger.events` alongside the coordinator's `run.json`. Retain a zero-length journal when its role recorded no events. If no events file was created, confirm the process completed and supply an empty file for that role. Keep failed rounds in the evidence. The coordinator's clean-scenario check can exit nonzero after a lost round and still write its report. Verify the three inputs offline:
 
 ```bash
-python3 scripts/psic_testbed.py participant --role bob --coordinator COORD:7400 --iface BOB_IP --creds creds-bob.json --key-file sampling.keys --ledger bob.ledger
+python3 scripts/psic_lan_report.py --run run.json --alice-journal alice.ledger.events \
+  --bob-journal bob.ledger.events --setting physical-lan --output trial.json
 ```
 
-Run Alice the same way as Bob. Run the recorders with `--role recorder --name recorder-bounded` (and `--name recorder-control --strategy full`). `--disclose-key-file` is test-only. Put the coordinator's control connections on a management network the recorder hosts cannot observe (see the observer boundary above). Receivers report only verdicts by default, but `SENT` and `pad_inputs` still carry broadcast digests. The multicast TTL is 1, so all hosts must share a LAN segment, and the multicast port must be open in their firewalls.
+For a longer physical trial, pass the planned count to both the coordinator (`--rounds`) and verifier (`--expected-rounds`). Physical runs require matching commits and clean scripts directories, including non-ignored, untracked files.
+
+The verifier checks journal events by round and seed, correct and unique acceptances, and full-control recovery for every emitted ciphertext. It reports delivery across all 100 attempted rounds, abort reasons, and p50/p95/max seed-to-accept latency on Bob's monotonic clock. Each input has a SHA-256 fingerprint in the summary. Exit status 0 means the checks passed, 1 means a completed check failed, and 2 means the input could not be verified. Keep the original evidence for independent verification.
+
+The operator declares the physical setting. Reported hostnames, Git revisions and interface addresses support inspection; they cannot attest to physical separation or management-network privacy. The physical storage bound remains a separate deployment requirement below.
 
 ## Not covered
 
 * **Real machines and links.** Real-hardware runs have not been done. The datagram faults are injected on each receiver's path in software.
 * **A lying broadcaster.** The broadcaster is trusted as the randomness source. Within one receiver, two different authentic datagrams for the same slot are detected, and the round aborts. But Alice and Bob verify the same broadcast credential. A broadcaster that multicast *different* authentic broadcasts to them under one round id would give them different pads, and Bob would accept a wrong record. Detecting that would require binding the broadcast digest into Alice's tag, which is side information the confidentiality bound would then have to account for.
 * **Adaptive reuse adversary.** In `reuse` mode, the bounded recorder carries at most one carry forward, but it uses one fixed strategy.
-* **Confidential control plane.** Nothing on the control plane needs secrecy, and nothing is encrypted there.
+* **Management traffic.** The harness sends broadcast digests and local verdicts to the coordinator. Private management connectivity is required for the observer boundary above.
 
 ## Deployment gate: who actually has bounded storage?
 
