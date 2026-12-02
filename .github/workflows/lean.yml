@@ -16,6 +16,10 @@ jobs:
         run: python3 scripts/test_stratified_extractor.py
       - name: Check finite quantum storage bounds
         run: python3 scripts/quantum_storage_bounds.py
+      - name: Check deployment profiles against the Lean instances
+        run: |
+          python3 scripts/deployment_params.py --check-lean
+          python3 scripts/test_deployment_params.py
       - name: Test the two-receiver testbed
         run: python3 scripts/test_psic_testbed.py
       - name: Run four live testbed rounds (UDP multicast and TCP)

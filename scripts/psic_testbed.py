@@ -231,6 +231,8 @@ class StorageOutcome:
 
 
 def strategy_ranges(strategy: str, key: bytes | None, guess: bytes | None) -> list[tuple[int, int]]:
+    if strategy == "discard":
+        return []
     if strategy == "honest":
         if key is None or len(key) != KEY_BYTES:
             raise ValueError("the honest strategy needs the 24-byte sampling key")
@@ -274,6 +276,8 @@ class Keeper:
         self.pos = end
 
     def carry(self, round_id: bytes) -> bytes:
+        if self.strategy == "discard":
+            return b""
         meta = bytes([TAGS[self.strategy]]) + round_id + self.hash.digest()
         if self.strategy == "guess":
             body = self.guess + bytes(self.kept)
@@ -714,7 +718,7 @@ def storage_main(args) -> int:
     key = bytes.fromhex(secrets_in["key"]) if secrets_in.get("key") else None
     auth = bytes.fromhex(secrets_in["auth"]) if secrets_in.get("auth") else None
     guess = secrets.token_bytes(KEY_BYTES) if args.strategy == "guess" else None
-    if args.strategy == "honest" and auth is None:
+    if args.strategy in ("honest", "discard") and auth is None:
         print("storage: an honest receiver needs the broadcast credential", file=sys.stderr)
         return 5  # unauthenticated parsing is for recorders only
     ready = os.fdopen(args.ready_fd, "wb", buffering=0)
@@ -952,16 +956,18 @@ def participant_round(ctrl: Conn, opened: dict, args, keys: list[bytes] | None,
            "alarms": [], "plaintext": None, "ciphertext": None, "pad_inputs": None,
            "key_slot": opened.get("key_index", 0), "events": {"emit": 0, "accept": 0}}
     key = None
-    index = opened.get("key_index", 0)
+    index = opened.get("key_index")
     key_mode = opened["key_mode"]
     one_use = key_mode == "one-use"
     if honest:
-        if type(index) is not int or not 0 <= index < len(keys):
-            raise SystemExit(f"{name}: the key file has no key #{index}")
-        key = keys[index]
+        if type(index) is int and 0 <= index < len(keys):
+            key = keys[index]
     else:
         res.update({"replay_probe": None, "recovery": "untested"})
     strategy = "honest" if honest else args.strategy
+    if honest and key is None:
+        # Join and drain both transports so peers can finish this round.
+        strategy = "discard"
     child_args = ["--strategy", strategy, "--transport", opened["transport"]]
     if opened["transport"] == "multicast":
         child_args += ["--group", opened["group"], "--iface", args.iface, "--round", opened["round"],
@@ -982,6 +988,8 @@ def participant_round(ctrl: Conn, opened: dict, args, keys: list[bytes] | None,
     state, reason, carry = "committed", None, None
     if g.early is not None:
         state, reason = "aborted", f"{g.early.get('type', 'message').lower()} arrived before storage closed"
+    elif strategy == "discard":
+        state, reason = "aborted", "invalid sampling-key slot"
     elif g.status == "over-budget":
         state, reason = "aborted", f"carry exceeded the {args.cap}-byte cap; discarded"
     elif g.status != "complete":
@@ -1024,6 +1032,7 @@ def participant_round(ctrl: Conn, opened: dict, args, keys: list[bytes] | None,
     seed_ctx = f"seed beacon->{role}"
 
     def snapshot() -> dict:
+        res["pid"] = os.getpid()
         out = verdict(res, args.telemetry_plaintext)
         out["status"], out["reason"] = state, reason
         m = mem_kib()
@@ -1162,6 +1171,20 @@ def participant_round(ctrl: Conn, opened: dict, args, keys: list[bytes] | None,
     return snapshot()
 
 
+def trial_metadata(args) -> dict:
+    """Identify the checkout and networking settings used by this role."""
+    try:
+        commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=HERE,
+                                         stderr=subprocess.PIPE, text=True).strip()
+        changes = subprocess.check_output(
+            ["git", "status", "--porcelain", "--untracked-files=all", "--", "."],
+            cwd=HERE, stderr=subprocess.PIPE)
+    except (FileNotFoundError, subprocess.CalledProcessError):
+        raise SystemExit("--trial-metadata needs a readable Git checkout and git on PATH") from None
+    return {"host": socket.gethostname(), "commit": commit, "dirty_scripts": bool(changes),
+            "interface_ipv4": getattr(args, "iface", None), "pace_us": getattr(args, "pace_us", None)}
+
+
 def participant_main(args) -> int:
     keys = ledger = None
     args.dupe_slots = set()
@@ -1172,7 +1195,8 @@ def participant_main(args) -> int:
         except (ValueError, OSError) as e:
             raise SystemExit(f"{args.name}: {e}") from None
     ctrl = connect(args.coordinator)
-    ctrl.send({"type": "HELLO", "name": args.name, "role": args.role})
+    ctrl.send({"type": "HELLO", "name": args.name, "role": args.role,
+               "trial": trial_metadata(args) if args.trial_metadata else None})
     if args.role in HONEST:
         try:
             keys = load_keys(Path(args.key_file).read_bytes())
@@ -1231,7 +1255,8 @@ def broadcaster_main(args) -> int:
     except (ValueError, OSError) as e:
         raise SystemExit(f"broadcaster: {e}") from None
     ctrl = connect(args.coordinator)
-    ctrl.send({"type": "HELLO", "name": "broadcaster", "role": "broadcaster"})
+    ctrl.send({"type": "HELLO", "name": "broadcaster", "role": "broadcaster",
+               "trial": trial_metadata(args) if args.trial_metadata else None})
     mcast = net.multicast_sender(args.iface) if args.iface else None
     last_payload = None
     leak: tuple[threading.Thread, threading.Event] | None = None
@@ -1370,10 +1395,10 @@ class Coordinator:
 
     Key schedules (test-only disclosure to the recorders):
     * one-use: every round has its own independently drawn key, disclosed
-      right after that round's commitments (independent `stratified_bsm`
+      right after that round's commitments (independent `RecordMAC.record_bsm`
       trials);
     * reuse: one key for every round, disclosed only after the final
-      commitment (`KeyReuse.stratified_reuse`).
+      commitment (`RecordMAC.record_reuse`).
     """
 
     def __init__(self, listen: str, keys: list[bytes] | None, key_mode: str, disclose: bool,
@@ -1383,6 +1408,7 @@ class Coordinator:
         self.addr = f"{host}:{self.server.getsockname()[1]}"
         self.peers: dict[str, Conn] = {}
         self.peer_hosts: dict[str, str] = {}
+        self.trial_hosts: dict[str, dict] = {}
         self.keys = keys
         self.key_mode = key_mode
         self.disclose = disclose and bool(keys)
@@ -1408,6 +1434,8 @@ class Coordinator:
             hello = conn.recv()
             self.peers[hello["name"]] = conn
             self.peer_hosts[hello["name"]] = peer[0]
+            if hello.get("trial"):
+                self.trial_hosts[hello["name"]] = dict(hello["trial"], management_peer=peer[0])
 
     def drop(self, name: str) -> None:
         conn = self.peers.pop(name, None)
@@ -1632,7 +1660,7 @@ class Coordinator:
 # --------------------------------------------------------------------------
 
 SCENARIOS = ("clean", "early-seed", "wrong-round-seed", "double-seed", "truncate", "bob-loss",
-             "replay", "restart-alice", "restart-bob-reject", "replay-frame", "overflow", "leak-replay", "slot-mismatch")
+             "replay", "restart-alice", "restart-bob-reject", "replay-frame", "overflow", "leak-replay", "slot-mismatch", "invalid-slot")
 REPLAY_SCENARIOS = ("replay", "restart-alice", "restart-bob-reject", "replay-frame")
 
 
@@ -1667,6 +1695,9 @@ def make_plans(scenario: str, rounds: int, vectors: bool, key_mode: str) -> list
         again = fresh(1)
         again.replay_payload = True  # fresh round id and seed, recycled broadcast
         plans = [fresh(0), again]
+    elif scenario == "invalid-slot":
+        plans = [fresh(0), fresh(1)]
+        plans[0].open_slots["bob"] = -1
     elif scenario == "slot-mismatch":
         # A receiver's OPEN names a spare slot (3) instead of the round's. Round 1:
         # the beacon seals the true slot (Bob's seed check fails). Round 2: the
@@ -1925,6 +1956,11 @@ def evaluate(scenario: str, reports: list[dict], events: list[dict],
               and "ciphertext rejected: bad tag or seed" in res[0]["bob"]["alarms"])
         check("Bob reloaded the consumed round after restart",
               res[0]["bob"]["status"] == "killed" and res[1]["bob"]["reason"] == "round already consumed")
+    if scenario == "invalid-slot":
+        before, after = (r["bob"] for r in res)
+        check("invalid slot refused without storing or accepting", before["reason"] == "invalid sampling-key slot"
+              and before["carried_bytes"] == 0 and not before["accepted"])
+        check("same Bob recovered the next round", before["pid"] == after["pid"] and after["record_ok"])
     if scenario == "slot-mismatch":
         expect = ["authenticated seed for a different key schedule",
                   "ciphertext for a different key schedule",
@@ -2342,12 +2378,19 @@ def coordinator_main(args) -> int:
         coord.register(["broadcaster"] + names, timeout=args.wait)
         reports = [coord.run_round(p) for p in plans]
         coord.final_disclose(reports)
+        for report in reports:
+            # The standalone coordinator and storage gates may have unrelated clocks.
+            report["seed_ms_after_last_child_exit"] = None
     finally:
         coord.finish()
     checks = evaluate("clean", reports, coord.events, key_mode)
     print(render(reports, checks, "clean", args.vectors, key_mode))
     if args.json:
-        write_json(args.json, {"key_mode": key_mode, "transport": args.transport, "reports": reports,
+        metadata = {}
+        if args.trial_metadata:
+            metadata = {"hosts": dict(coord.trial_hosts, coordinator=trial_metadata(args)),
+                        "listen": args.listen, "group": args.group, "requested_rounds": args.rounds}
+        write_json(args.json, {"key_mode": key_mode, "transport": args.transport, "trial": metadata, "reports": reports,
                                "events": coord.events,
                                "checks": [{"name": n, "ok": ok, "detail": d} for n, ok, d in checks]})
     return 1 if any(ok is False for _, ok, _ in checks) else 0
@@ -2457,6 +2500,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--telemetry-plaintext", action="store_true",
                    help="lab only: include recovered plaintexts in reports to the coordinator")
     p.add_argument("--drop-after", type=int, help=argparse.SUPPRESS)
+
+    for role_parser in (b, c, p):
+        role_parser.add_argument("--trial-metadata", action="store_true",
+                                 help="report host, interface settings and Git revision on the management connection")
 
     s = sub.add_parser("_storage", help=argparse.SUPPRESS)
     s.add_argument("--ready-fd", type=int, required=True)

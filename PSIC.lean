@@ -21,4 +21,5 @@ import PSIC.StratifiedKey
 import PSIC.KeyReuse
 import PSIC.StratifiedKey512
 import PSIC.QuantumStorage
+import PSIC.DeploymentProfile
 import PSIC.RecordMAC

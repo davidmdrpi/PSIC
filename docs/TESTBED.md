@@ -9,7 +9,7 @@ Wire profile 3 extracts 768 bits per broadcast. The first 512 encrypt the record
 
 The run reports exactly what each participant carried across the deadline. A soak mode puts the protocol behind an adversarial network that drops, duplicates, tampers with, reorders and replays messages, and kills and restarts the receivers.
 
-**What this is not.** It proves nothing. The $2^{-128}$ confidentiality bound is the Lean theorem. The testbed checks:
+Lean proves one-record confidentiality for the public seed, ciphertext and tag in `RecordMAC.record_bsm`. The testbed checks the protocol behavior below.
 
 * the byte algorithm across real read boundaries;
 * the round discipline;
@@ -84,9 +84,11 @@ Split the result into consecutive 15-byte little-endian digits $a_i$. The final 
 
 For one changed record after one observed tag, `RecordMAC.accepted_substitution` gives an acceptance probability of at most $441/(2^{127}-1)+2^{-129}<2^{-118}$ against at most 50,000 bits of classical storage. The attacker may choose the replacement and claimed tag after seeing the genuine tag. In the ideal experiment each observed tag fixes one mask per point, and at most 441 points solve the resulting nonzero polynomial. Rejected field words contribute zero. The strong-extractor theorem adds the one-round real-to-ideal cost. Lean models the digit vectors and the concrete bijection from the pad bits to the encryption and field words. Python implements framing, parsing, field arithmetic and the durable one-attempt rule. Public profile-3 vector digests cover the broadcast, ciphertext and tag. An independent direct polynomial sum checks the reference tag.
 
+For passive confidentiality, `RecordMAC.recordProb` zero-extends each 512-bit message before XOR with the full pad. That leaves the two field words available to compute the public tag, or to suppress emission when a word is invalid. The observer sees the seed and the optional ciphertext/tag pair, and the storage strategy can use all earlier such observations. `record_reuse` gives message-pair advantage at most $T\,2^{-128}$ for fixed equal-length message sequences and fresh broadcasts and seeds, including final sampling-key disclosure. Public framing parameters (including the spare seed bit) can be fixed independently for each round. Active verification feedback is outside this confidentiality game.
+
 The theorem assumes a uniform broadcast, a fresh independent late seed and the authenticated inputs described above. A lifetime active-forgery bound with adaptive feedback across sampling-key reuse rounds requires a separate composition argument.
 
-Bob records the round in his ledger before checking the first candidate with matching public context. A failed verification spends the attempt. The `restart-bob-reject` scenario sends a bad tag followed by the valid copy, restarts Bob, and checks his refusal to reopen the round.
+Bob records the round in his ledger before checking the first candidate with matching public context. A failed verification spends the attempt. Two different candidates held before seed arrival abort the round before Bob verifies either one. The `restart-bob-reject` scenario sends a bad tag followed by the valid copy, restarts Bob, and checks his refusal to reopen the round.
 
 The 768-bit certificate uses 48 rows, 16 columns, 1,024-bit blocks, heavy threshold 523 and cutoff 102. The public seed is 49,919 bits on a 6,240-byte wire. The receiver samples 6,144 bytes and carries 6,193 bytes across the storage deadline, leaving 57 bytes relative to the 6,250-byte cap. The seed arrives after that deadline.
 
@@ -98,8 +100,8 @@ The key-disclosure schedule must match the theorem being exercised:
 
 | `--key-mode` | Keys | Disclosure to the recorders | Matches |
 |---|---|---|---|
-| `one-use` (default; always in `soak`) | an independent 24-byte key per round | right after that round's commitments | independent trials of `stratified_bsm` |
-| `reuse` (forced for `--vectors` and the replay scenarios) | one key for every round | only after the final round's commitments | `stratified_reuse`, where the key is disclosed after the last storage |
+| `one-use` (default; always in `soak`) | an independent 24-byte key per round | right after that round's commitments | independent trials of `RecordMAC.record_bsm` |
+| `reuse` (forced for `--vectors` and the replay scenarios) | one key for every round | only after the final round's commitments | `RecordMAC.record_reuse`, where the key is disclosed after the last storage |
 
 **Provisioned keys are validated.** A key file must hold whole 24-byte entries. For one-use runs, the standalone coordinator refuses, before any round opens, a file whose one-use slots repeat a value. Alice and Bob refuse at commit a one-use round whose slot value appears in another slot, or whose slot their ledger has already used. They do this even when the coordinator has no key file. Errors name slot indices, never key material.
 
@@ -236,34 +238,67 @@ Earlier runs of the same soak, before the slot binding and the journals, gave th
 
 `scripts/netns_lab.sh` (root and iproute2 required) puts each role on its own "host": a Linux network namespace with its own network stack and address (10.77.0.1–6), all joined by a bridge. The broadcast is multicast across the bridge (239.255.80.73:47300). Each host gets only its own credentials file; the keys are disclosed to the recorders only by the coordinator, for the test. The script runs the separately started `coordinator`, `broadcaster` and `participant` commands, the same ones used on real machines. `NamespaceLab` in the tests runs it whenever it has root.
 
-This is one kernel, not separate machines. It exercises addressing, multicast routing across a switch, and the cross-host entry points, but not real link loss, clock skew or a routed network. To run on real hosts on one LAN:
+This is one kernel, not separate machines. It exercises addressing, multicast routing across a switch, and the cross-host entry points, but not real link loss, clock skew or a routed network. The hardware trial below uses the same role commands on independently provisioned machines.
+
+### Physical LAN trial
+
+**Hardware result: pending.** For a rehearsal on one machine use loopback addresses and verify with `--setting rehearsal`. For a physical trial put Alice and Bob on separate machines, enable UDP multicast on their data interfaces, and use a separate private management network or encrypted tunnel for the coordinator connections. Each role needs Python 3, Git and a clean checkout of the same commit. Use a fresh working directory for each role and trial so that journals contain only this run.
+
+On the provisioning host generate the test credentials:
 
 ```bash
-python3 scripts/psic_testbed.py keygen --out creds --keys 100   # then copy each file to its host only
+python3 scripts/psic_testbed.py keygen --out creds --keys 100
 ```
+
+Copy each named credential file to the role that uses it. Alice and Bob share `sampling.keys`; for this **disclosure test** copy it to the trusted coordinator too. Recorders receive neither the key file nor a credential file. Keep the journals, reports and key files on the private management side.
+
+Start the coordinator first. In these commands set `COORD` to the coordinator's management IP and port (for example `10.10.0.1:7400`). On each other host set `DATA_IP` to its local multicast interface IPv4 address. Use one shared multicast group and port, reachable with TTL 1.
 
 ```bash
-python3 scripts/psic_testbed.py coordinator --listen 0.0.0.0:7400 --rounds 100 --creds creds-coordinator.json --disclose-key-file sampling.keys
+python3 scripts/psic_testbed.py coordinator --listen "$COORD" --rounds 100 \
+  --group 239.255.80.73:47300 --creds creds-coordinator.json \
+  --disclose-key-file sampling.keys --trial-metadata --json run.json
 ```
+
+Start each of the following roles on its assigned host. Run the participant command twice, with `ROLE=alice` and `ROLE=bob` respectively.
 
 ```bash
-python3 scripts/psic_testbed.py broadcaster --coordinator COORD:7400 --iface BCAST_IP --creds creds-broadcaster.json
+python3 scripts/psic_testbed.py broadcaster --coordinator "$COORD" --iface "$DATA_IP" \
+  --creds creds-broadcaster.json --trial-metadata
+
+python3 scripts/psic_testbed.py participant --role "$ROLE" --coordinator "$COORD" --iface "$DATA_IP" \
+  --creds "creds-$ROLE.json" --key-file sampling.keys --ledger "$ROLE.ledger" --trial-metadata
+
+python3 scripts/psic_testbed.py participant --role recorder --name recorder-bounded \
+  --coordinator "$COORD" --iface "$DATA_IP" --trial-metadata
+
+python3 scripts/psic_testbed.py participant --role recorder --name recorder-control --strategy full \
+  --coordinator "$COORD" --iface "$DATA_IP" --trial-metadata
 ```
+
+After the roles exit, collect `alice.ledger.events` and `bob.ledger.events` alongside the coordinator's `run.json`. Retain a zero-length journal when its role recorded no events. If no events file was created, confirm the process completed and supply an empty file for that role. Keep failed rounds in the evidence. The coordinator's clean-scenario check can exit nonzero after a lost round and still write its report. Verify the three inputs offline:
 
 ```bash
-python3 scripts/psic_testbed.py participant --role bob --coordinator COORD:7400 --iface BOB_IP --creds creds-bob.json --key-file sampling.keys --ledger bob.ledger
+python3 scripts/psic_lan_report.py --run run.json --alice-journal alice.ledger.events \
+  --bob-journal bob.ledger.events --setting physical-lan --output trial.json
 ```
 
-Run Alice the same way as Bob. Run the recorders with `--role recorder --name recorder-bounded` (and `--name recorder-control --strategy full`). `--disclose-key-file` is test-only. Put the coordinator's control connections on a management network the recorder hosts cannot observe (see the observer boundary above). Receivers report only verdicts by default, but `SENT` and `pad_inputs` still carry broadcast digests. The multicast TTL is 1, so all hosts must share a LAN segment, and the multicast port must be open in their firewalls.
+For a longer physical trial, pass the planned count to both the coordinator (`--rounds`) and verifier (`--expected-rounds`). Physical runs require matching commits and clean scripts directories, including non-ignored, untracked files.
+
+The verifier checks journal events by round and seed, correct and unique acceptances, and full-control recovery for every emitted ciphertext. It reports delivery across all attempted rounds, abort reasons, and p50/p95/max seed-to-accept latency on Bob's monotonic clock. Each input has a SHA-256 fingerprint in the summary. Exit status 0 means the checks passed, 1 means a completed check failed, and 2 means the input could not be verified. Keep the original evidence for independent verification.
+
+A clean scripts tree records Git-tracked and nonignored files. Ignored Python caches and the runtime environment remain outside this provenance check. The operator declares the physical setting. Reported hostnames, Git revisions and interface addresses support inspection; they cannot attest to physical separation or management-network privacy. The physical storage bound remains a separate deployment requirement below.
 
 ## Not covered
 
 * **Real machines and links.** Real-hardware runs have not been done. The datagram faults are injected on each receiver's path in software.
 * **A lying broadcaster.** The broadcaster is trusted as the randomness source. Within one receiver, two different authentic datagrams for the same slot are detected, and the round aborts. But Alice and Bob verify the same broadcast credential. A broadcaster that multicast *different* authentic broadcasts to them under one round id would give them different pads, and the one-round authenticity proof would no longer apply. Detecting that would require binding the broadcast digest into Alice's tag, which is side information the confidentiality bound would then have to account for.
 * **Adaptive reuse adversary.** In `reuse` mode, the bounded recorder carries at most one carry forward, but it uses one fixed strategy.
-* **Confidential control plane.** Nothing on the control plane needs secrecy, and nothing is encrypted there.
+* **Management traffic.** The harness sends broadcast digests and local verdicts to the coordinator. Private management connectivity is required for the observer boundary above.
 
 ## Deployment gate: who actually has bounded storage?
+
+[`DEPLOYMENT.md`](DEPLOYMENT.md) works this out quantitatively. It has Lean-proved profiles for adversaries storing 1 TB – 1 EB, the broadcast volume and rate each one needs, and measured receiver and entropy-source costs.
 
 The whole broadcast is 125,000 bytes, and any ordinary participant can archive it. A lab recorder capped at 6,250 bytes tests the protocol, but running this software on an open network imposes that cap on no one else. Before any security pilot:
 

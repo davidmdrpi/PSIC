@@ -163,6 +163,15 @@ trust.
   `ExtractsQ`. The proof uses hybrids that replace pads by uniform ones
   front to back. Known plaintext is covered. Messages chosen adaptively
   after seeing earlier ciphertexts are not yet covered.
+* `DeploymentProfile.profile_bsm` and `profile_reuse` (**deployment scale**):
+  the stratified sampler for any broadcast length, storage bound and layout,
+  under plain integer hypotheses. In the heavy-block count, the bits outside
+  the blocks cancel, so the honest work depends only on the storage fraction
+  *s/N*. Thirteen profiles are proved, from the 50,000-bit lab size to an
+  adversary storing 1 EB, at 5–75% storage. At 5% each round reads 5 KB and
+  needs a broadcast of 20× the adversary's storage. At 75% it reads 274 KB and
+  needs 1.33×. The study, rates and measured costs are in
+  [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md).
 * `QuantumStorage.quantum_pair_sq_le` (**one-use quantum storage**): the
   adversary encodes the broadcast into any `d`-dimensional quantum state and
   measures it after the key, the seed and the ciphertext are revealed. For a
@@ -258,12 +267,15 @@ KEM over distinct families.
    and 192 protect a 512-bit message. At 5% storage both give advantage
    `≤ 2^{-128}` per use, and **reuse across `T` fresh broadcasts costs
    `T · 2^{-128}`** (`KeyReuse`). One use against bounded **quantum**
-   storage is proved with qubit budgets (`QuantumStorage`). Open: adaptively chosen messages, longer
+   storage is proved with qubit budgets (`QuantumStorage`). Deployment-scale
+   profiles are proved for 1 TB – 1 EB adversaries (`DeploymentProfile`); the
+   gate is now physical: fresh uniform broadcast at *S/f* bits per round
+   ([`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md)). Open: adaptively chosen messages, longer
    pads per key, and the general averaging-sampler route in
    [`docs/KEY_EXPANSION.md`](docs/KEY_EXPANSION.md).
 3. Merkle puzzles and the Barak–Mahmoody quadratic-gap optimality result
    in the random-oracle model.
-4. Information-theoretic MACs (Wegman–Carter) with universal hashing.
+4. One-time polynomial authentication for ciphertexts is implemented in the lab profile. Remaining work includes authenticating the broadcast and seed without HMAC, and bounding repeated active verification attempts.
 5. Probability-level statements (uniform distributions via Mathlib) to
    replace the current counting-style statements.
 6. Spectral-flatness results: Parseval for `{0,1}^N` is now proved in
@@ -272,8 +284,7 @@ KEM over distinct families.
 
 ## Testbed
 
-[`docs/TESTBED.md`](docs/TESTBED.md): a two-receiver testbed for the
-192-bit sampling key and a 768-bit extracted pad for each 64-byte record. Each role runs in its own process.
+The [two-receiver testbed](docs/TESTBED.md) uses a 192-bit sampling key and extracts 768 bits for each 64-byte authenticated record. Each role runs in its own process.
 
 ```bash
 python3 scripts/psic_testbed.py run                  # live rounds with a full report
@@ -296,7 +307,9 @@ sudo scripts/netns_lab.sh 3                          # every role on its own net
   kills and restarts the receivers. It checks for zero corrupted or duplicate
   accepted records.
 
-The 125,000-byte broadcast is small enough to archive outside the lab. The formal bounds assume the stated storage limit.
+The [physical LAN trial](docs/TESTBED.md#physical-lan-trial) includes the six-role runbook and offline journal verifier.
+
+The lab harness measures protocol behavior. Lean proves the one-record confidentiality bound of $2^{-128}$ under the classical storage assumption. The 125,000-byte lab broadcast is small enough to archive on ordinary hardware.
 
 ## Build
 

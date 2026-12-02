@@ -207,4 +207,73 @@ theorem accepted_substitution {σ : Type*} [Fintype σ] [DecidableEq σ]
     intro s k z
     exact pad_sum wirePack (attack s k z)
 
+
+/-! ## Passive confidentiality of the tagged record
+
+Masking a zero-extended message with the 768-bit pad encrypts its first
+512 bits and leaves the two field words intact. The public record is a
+deterministic postprocessing of that larger ciphertext and the public seed.
+Both the next storage operation and the final distinguisher get the tagged
+record history, including the absence of a record when a field word aborts.
+-/
+
+def extendMessage (m : OTP) : Pad :=
+  fun i => if h : i.val < 512 then m ⟨i.val, h⟩ else false
+
+/-- XOR with a zero-extended record encrypts exactly the OTP prefix.
+The evaluation point and mask seen by the tag code are unchanged. -/
+theorem wirePack_xor (m : OTP) (v : Pad) :
+    wirePack (PSIC.KeyExpansion.xorVec (extendMessage m) v) =
+      (PSIC.KeyExpansion.xorVec m (wirePack v).1, (wirePack v).2) := by
+  have h : splitBits 512 256 (PSIC.KeyExpansion.xorVec (extendMessage m) v) =
+      (PSIC.KeyExpansion.xorVec m ((splitBits 512 256 v).1), (splitBits 512 256 v).2) := by
+    apply Prod.ext
+    · funext i
+      change xor (extendMessage m _) _ = xor (m i) _
+      simp [extendMessage, finSumFinEquiv, i.isLt] <;> rfl
+    · funext i
+      change xor (extendMessage m _) _ = _
+      simp [extendMessage, finSumFinEquiv] <;> rfl
+  exact congrArg (Equiv.prodCongr (Equiv.refl OTP)
+    ((splitBits 128 128).trans (Equiv.prodCongr wireWord wireWord))) h
+
+abbrev PublicRecord := Seed × Option (OTP × K)
+
+/-- Framing may depend on the public round number, seed and ciphertext. -/
+abbrev Framing := ℕ → Seed → OTP → Fin 441 → K
+
+noncomputable def publicRecord (digits : Framing) (i : ℕ) (z : Seed) (v : Pad) : PublicRecord :=
+  let (ct, x, m) := wirePack v
+  (z, match x, m with
+    | .inl (_, point), .inl (_, mask) => some (ct, (frame (digits i z ct)).eval point + mask)
+    | _, _ => none)
+
+noncomputable def recordHistory (digits : Framing) (tr : List (Seed × Pad)) : List PublicRecord :=
+  tr.enum.map fun (i, v) => publicRecord digits i v.1 v.2
+
+noncomputable def recordProb {σ : Type*} [Fintype σ] [DecidableEq σ]
+    (digits : Framing) (f : σ → List PublicRecord → PSIC.BoundedStorageStat.Str 1000000 → σ)
+    (D : σ → List PublicRecord → SamplingKey → Bool) (ms : List OTP) (st : σ) : ℚ :=
+  PSIC.KeyReuse.P PSIC.StratifiedKey768.Ext (fun s tr => f s (recordHistory digits tr))
+    (fun s tr => D s (recordHistory digits tr)) ((ms.map extendMessage).map (·, false)) st
+
+/-- Message-pair confidentiality against adaptive storage with final key disclosure. -/
+theorem record_reuse {σ : Type*} [Fintype σ] [DecidableEq σ] (hσ : Fintype.card σ ≤ 2^50000)
+    (digits : Framing) (f : σ → List PublicRecord → PSIC.BoundedStorageStat.Str 1000000 → σ)
+    (D : σ → List PublicRecord → SamplingKey → Bool) (ms ms' : List OTP)
+    (hlen : ms.length = ms'.length) (st : σ) :
+    |recordProb digits f D ms st - recordProb digits f D ms' st| ≤ (ms.length : ℚ) / 2^128 := by
+  simpa only [recordProb, List.length_map] using
+    PSIC.KeyReuse.reuse_at_five_percent PSIC.StratifiedKey768.Ext
+      PSIC.StratifiedKey768.stratified_extractsQ hσ (fun s tr => f s (recordHistory digits tr))
+      (fun s tr => D s (recordHistory digits tr)) (ms.map extendMessage) (ms'.map extendMessage)
+      (by simpa only [List.length_map] using hlen) st
+
+theorem record_bsm {σ : Type*} [Fintype σ] [DecidableEq σ] (hσ : Fintype.card σ ≤ 2^50000)
+    (digits : Framing) (f : σ → List PublicRecord → PSIC.BoundedStorageStat.Str 1000000 → σ)
+    (D : σ → List PublicRecord → SamplingKey → Bool) (m m' : OTP) (st : σ) :
+    |recordProb digits f D [m] st - recordProb digits f D [m'] st| ≤ 1 / 2^128 := by
+  simpa only [List.length_cons, List.length_nil, Nat.zero_add, Nat.cast_one] using
+    record_reuse hσ digits f D [m] [m'] rfl st
+
 end PSIC.RecordMAC
