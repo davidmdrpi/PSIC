@@ -44,7 +44,10 @@ def psicDeclarations : CommandElabM (List Name) := do
   for n in [``PSIC.RecordMAC.accepted_substitution, ``PSIC.RecordMAC.record_bsm,
       ``PSIC.RecordMAC.record_reuse, ``PSIC.StratifiedKey768.stratified_extractsQ,
       ``PSIC.KeyReuse.reuse_advantage_le, ``PSIC.DeploymentProfile.profile_bsm,
-      ``PSIC.QuantumStorage.blocks133_quantum] do
+      ``PSIC.QuantumStorage.blocks133_quantum,
+      ``PSIC.ActiveComposition.real_sub_ideal_le, ``PSIC.ActiveRecord.one_step,
+      ``PSIC.ActiveRecord.active_distance, ``PSIC.ActiveRecord.active_confidentiality,
+      ``PSIC.ActiveRecord.lifetime_integrity] do
     unless ours.contains n do throwError "axiom check: {n} is not among the checked declarations"
   checkAxioms ours
   logInfo m!"axiom check passed: {ours.length} PSIC declarations use only {allowedAxioms}"
