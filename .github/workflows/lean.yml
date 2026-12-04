@@ -12,6 +12,8 @@ jobs:
           use-mathlib-cache: true
       - name: Check that every PSIC declaration uses only the standard axioms
         run: lake env lean scripts/AxiomCheck.lean
+      - name: Check active-feedback model and negative controls
+        run: python3 scripts/test_active_record_model.py
       - name: Check stratified extractor certificates
         run: python3 scripts/stratified_extractor.py
       - name: Check byte layouts and Toeplitz pads

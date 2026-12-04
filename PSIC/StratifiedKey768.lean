@@ -43,13 +43,12 @@ theorem stratified_extractsQ :
   case hε =>
     norm_num
 
-/-- Any bounded one-round acceptance test transfers from an ideal independent pad
-to the extracted pad at additive cost at most 2^-129. -/
-theorem accepted_le {σ : Type*} [Fintype σ] [DecidableEq σ]
+/-- Two-sided one-round replacement, for active continuations. -/
+theorem one_round_distance {σ : Type*} [Fintype σ] [DecidableEq σ]
     (hσ : Fintype.card σ ≤ 2 ^ 50000) (f : Str 1000000 → σ)
     (g : σ → (Fin 48 → Fin 16) → Str (48 * 1024 + 768 - 1) → (Fin 768 → Bool) → ℚ)
-    (hg : ∀ s k z v, 0 ≤ g s k z v ∧ g s k z v ≤ 1) {B : ℚ}
-    (hi : PSIC.KeyReuse.idealQ f g ≤ B) : PSIC.KeyReuse.probQ Ext f g ≤ B + 1 / 2 ^ 129 := by
+    (hg : ∀ s k z v, 0 ≤ g s k z v ∧ g s k z v ≤ 1) :
+    |PSIC.KeyReuse.probQ Ext f g - PSIC.KeyReuse.idealQ f g| ≤ 1 / 2 ^ 129 := by
   have h := PSIC.KeyReuse.one_round Ext (2 ^ 949870) (1 / 2 ^ 130)
     (by positivity) stratified_extractsQ f g hg
   have hσ' : (Fintype.card σ : ℚ) ≤ 2 ^ 50000 := by exact_mod_cast hσ
@@ -62,7 +61,18 @@ theorem accepted_le {σ : Type*} [Fintype σ] [DecidableEq σ]
           rw [mul_assoc, mul_assoc (2 ^ 50000 : ℚ)]
           exact mul_le_mul_of_nonneg_right hσ' (by positivity)
       _ = 2 ^ 1000000 := e
-  have h' := (abs_le.mp h).2
   have hs : (1:ℚ)/2^130 + 1/2^130 = 1/2^129 := by norm_num
-  linarith only [h', hi, hfrac, hs]
+  linarith only [h, hfrac, hs]
+
+/-- Any bounded one-round acceptance test transfers from an ideal independent pad
+to the extracted pad at additive cost at most 2^-129. -/
+theorem accepted_le {σ : Type*} [Fintype σ] [DecidableEq σ]
+    (hσ : Fintype.card σ ≤ 2 ^ 50000) (f : Str 1000000 → σ)
+    (g : σ → (Fin 48 → Fin 16) → Str (48 * 1024 + 768 - 1) → (Fin 768 → Bool) → ℚ)
+    (hg : ∀ s k z v, 0 ≤ g s k z v ∧ g s k z v ≤ 1) {B : ℚ}
+    (hi : PSIC.KeyReuse.idealQ f g ≤ B) : PSIC.KeyReuse.probQ Ext f g ≤ B + 1 / 2 ^ 129 := by
+  have h := one_round_distance hσ f g hg
+  have hu := (abs_le.mp h).2
+  linarith only [hu, hi]
+
 end PSIC.StratifiedKey768
