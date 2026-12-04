@@ -56,12 +56,14 @@ The coordinator also uses lab-plane messages (`OPEN`, `SYNC`, `CLOSE`, `RESULT`)
 
 ### Credentials and authentication
 
-`psic_testbed.py keygen` writes one credentials file per role (mode 0600). Each file holds only that role's keys, and every key is independent of the sampling keys:
+`psic_testbed.py keygen` writes one credentials file per role (mode 0600). Each file holds only that role's keys, and every key is independent of the sampling keys. Credential and sampling-key files are created with `O_EXCL` and `O_NOFOLLOW`, so they are private from the first byte. `keygen` refuses to overwrite an existing file or a symlink, and checks this before it writes anything. Pass `--rotate` to replace them. Each new file is then written to a fresh 0600 temporary file, fsynced and renamed into place. The rename replaces a symlink itself, never its target. If a rotation is interrupted, each file is either the old one or the new one. A credential set left partly rotated fails closed, because the tags no longer verify.
 
 | Credential | Held by | Authenticates |
 |---|---|---|
 | `broadcast` | broadcaster, alice, bob | every broadcast datagram (or TCP frame) |
 | `beacon-alice` / `beacon-bob` | coordinator and that receiver | the public seed, binding the profile, round id, seed, key slot, epoch and key-use mode |
+
+A seed tag must be exactly 64 lowercase hex digits before it is compared in constant time. Any other value is an ordinary rejection, never an exception. That includes non-ASCII text, which `hmac.compare_digest` refuses with `TypeError`.
 
 Every role validates its credentials file before it starts (`require_creds`). The file must be for that role, contain exactly the links assigned to that role, and use a distinct 32-byte key for each link. An honest receiver with a gap refuses to run, and an honest storage child refuses to parse an unauthenticated broadcast. That path is for recorders only.
 
@@ -167,6 +169,7 @@ Without disclosure (`--no-disclose`), recovery is reported as `SKIP (untested)`.
 | `early-seed` | the seed arrives while storage is open | every gate aborts; no ciphertext, no plaintext |
 | `wrong-round-seed` | an authentic seed for another round | ignored; no ciphertext, no plaintext |
 | `double-seed` | the authentic seed delivered twice | Bob discards the round; Alice emits at most one ciphertext and raises an alarm |
+| `malformed-seed-tag` | ten malformed seed tags (non-ASCII, wrong case or length, non-strings) ahead of the valid seed, then a clean round | each is an ordinary rejection; the same receiver processes deliver both rounds |
 | `truncate` | the broadcast stops halfway | no ciphertext, no plaintext; identical feedback from every receiver |
 | `bob-loss` | Bob's path loses the last datagram | Alice encrypts; Bob accepts nothing |
 | `replay`, `replay-frame` | a replayed round or broadcast | refused by the ledger |

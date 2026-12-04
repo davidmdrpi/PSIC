@@ -3,7 +3,8 @@
 import hashlib
 import unittest
 
-from stratified_extractor import PAD_256, PAD_512, extract_pad, sample_blocks
+import stratified_extractor
+from stratified_extractor import PAD_256, PAD_512, PAD_768, extract_pad, sample_blocks
 
 
 class StratifiedReferenceTests(unittest.TestCase):
@@ -12,6 +13,7 @@ class StratifiedReferenceTests(unittest.TestCase):
         for profile, rows, columns, width, output_bits in (
             (PAD_256, 40, 32, 96, 256),
             (PAD_512, 48, 16, 128, 512),
+            (PAD_768, 48, 16, 128, 768),  # the testbed's wire profile 3
         ):
             with self.subTest(output_bits=output_bits):
                 # Exercise every column, including five-bit digits crossing byte boundaries.
@@ -49,6 +51,26 @@ class StratifiedReferenceTests(unittest.TestCase):
                 if profile == PAD_256:
                     self.assertEqual(sample_blocks(key_bytes, read_at), sample)
                     self.assertEqual(extract_pad(sample, bytes(seed)), expected)
+
+    def test_768_is_not_an_extension_of_512(self):
+        # Profile 3 is its own Toeplitz matrix (longer seed), not the 512-bit pad plus 256 bits.
+        sample = hashlib.shake_256(b"768 sample").digest(PAD_768.sample_bytes)
+        seed = hashlib.shake_256(b"768 seed").digest((PAD_768.seed_bits + 7) // 8)
+        pad = extract_pad(sample, seed, profile=PAD_768)
+        self.assertEqual(len(pad), 96)
+        short = extract_pad(sample, seed[: (PAD_512.seed_bits + 7) // 8], profile=PAD_512)
+        self.assertNotEqual(pad[:64], short)
+
+    def test_numerical_certificates(self):
+        stratified_extractor.verify_512_certificate()
+        stratified_extractor.verify_768_certificate()
+
+    def test_768_lengths(self):
+        with self.assertRaises(ValueError):
+            sample_blocks(bytes(25), lambda _, n: bytes(n), profile=PAD_768)
+        for size, seed_size in ((6143, 6240), (6144, 6239), (6144, 6208)):
+            with self.assertRaises(ValueError):
+                extract_pad(bytes(size), bytes(seed_size), profile=PAD_768)
 
     def test_512_lengths(self):
         with self.assertRaises(ValueError):
