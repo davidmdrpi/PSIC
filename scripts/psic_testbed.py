@@ -1367,7 +1367,7 @@ class Plan:
     seed: bytes | None = None  # None: draw fresh after the storage phase closes
     replay_payload: bool = False
     truncate_payload: int | None = None
-    seed_fault: str | None = None  # "early" | "wrong-round" | "double"
+    seed_fault: str | None = None  # "early" | "wrong-round" | "double" | "malformed-tag"
     kill: tuple[str, str] | None = None  # (victim, point)
     key_index: int = 0
     faults: dict = field(default_factory=dict)  # soak: network adversary actions
@@ -1382,6 +1382,11 @@ SEED_ACTIONS = ("drop", "tamper", "dup", "replay-old", "delay")
 CT_ACTIONS = ("drop", "tamper", "dup", "replay-old", "forge")
 BENIGN = {"seed": {"replay-old", "delay"}, "ct": {"dup", "replay-old"},
           "dgram": {"dup", "reorder"}}
+
+
+# Tags that are not the canonical 64 lowercase hex digits; none may raise.
+MALFORMED_TAGS = ("\u00e9" * 64, "\u00e9", "A" * 64, "0" * 63, "0" * 65, " " * 64, 7, None, ["00"] * 32,
+                  {"tag": "00"})
 
 
 def _flip_hex(text: str, rng: random.Random) -> str:
@@ -1569,6 +1574,9 @@ class Coordinator:
                     out = []
                 if plan.seed_fault == "double":
                     out = out + [msg]
+                if plan.seed_fault == "malformed-tag" and n in HONEST:
+                    # Malformed tags first, then the valid seed: each must be an ordinary rejection.
+                    out = [dict(msg, tag=bad) for bad in MALFORMED_TAGS] + out
                 for m in out:
                     self.send(n, m)
                 if n in HONEST:
@@ -1659,7 +1667,7 @@ class Coordinator:
 # Scenarios and soak plans
 # --------------------------------------------------------------------------
 
-SCENARIOS = ("clean", "early-seed", "wrong-round-seed", "double-seed", "truncate", "bob-loss",
+SCENARIOS = ("clean", "early-seed", "wrong-round-seed", "double-seed", "malformed-seed-tag", "truncate", "bob-loss",
              "replay", "restart-alice", "restart-bob-reject", "replay-frame", "overflow", "leak-replay", "slot-mismatch", "invalid-slot")
 REPLAY_SCENARIOS = ("replay", "restart-alice", "restart-bob-reject", "replay-frame")
 
@@ -1679,6 +1687,9 @@ def make_plans(scenario: str, rounds: int, vectors: bool, key_mode: str) -> list
     elif scenario in ("early-seed", "wrong-round-seed", "double-seed"):
         plans = [fresh(0)]
         plans[0].seed_fault = scenario.removesuffix("-seed")
+    elif scenario == "malformed-seed-tag":
+        plans = [fresh(0), fresh(1)]  # round 1 is clean: the same processes must still serve it
+        plans[0].seed_fault = "malformed-tag"
     elif scenario == "truncate":
         plans = [fresh(0)]
         plans[0].truncate_payload = BROADCAST_BYTES // 2
@@ -1956,6 +1967,14 @@ def evaluate(scenario: str, reports: list[dict], events: list[dict],
               and "ciphertext rejected: bad tag or seed" in res[0]["bob"]["alarms"])
         check("Bob reloaded the consumed round after restart",
               res[0]["bob"]["status"] == "killed" and res[1]["bob"]["reason"] == "round already consumed")
+    if scenario == "malformed-seed-tag":
+        for n in ("alice", "bob"):
+            first, second = res[0][n], res[1][n]
+            rejected = first["alarms"].count("seed rejected: bad tag")
+            check(f"{n} rejected every malformed seed tag without failing", rejected == len(MALFORMED_TAGS),
+                  f"{rejected}/{len(MALFORMED_TAGS)} rejections")
+            check(f"the same {n} process served both rounds", first.get("pid") == second.get("pid"))
+        check("both rounds delivered the record", all(r["bob"].get("record_ok") for r in res))
     if scenario == "invalid-slot":
         before, after = (r["bob"] for r in res)
         check("invalid slot refused without storing or accepting", before["reason"] == "invalid sampling-key slot"
@@ -2222,9 +2241,7 @@ class LocalLab:
         cred_paths = net.keygen(tmp / "creds")
         self.cred_paths = cred_paths
         self.key_file = tmp / "sampling.keys"
-        fd = os.open(self.key_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        os.write(fd, b"".join(keys))
-        os.close(fd)
+        net.write_secret(self.key_file, b"".join(keys))
         group = f"{args.group}:{args.port or random.randrange(41000, 49000)}"
         self.coord = Coordinator("127.0.0.1:0", keys, key_mode, disclose=not args.no_disclose,
                                  creds=net.require_creds(cred_paths["coordinator"], "coordinator"),
@@ -2413,15 +2430,20 @@ def vectors_main(args) -> int:
 
 
 def keygen_main(args) -> int:
-    paths = net.keygen(args.out)
+    out = Path(args.out)
+    key_path = out / "sampling.keys"
+    if args.keys and os.path.lexists(key_path) and not args.rotate:  # refuse before writing anything
+        raise SystemExit(f"{key_path} already exists (pass --rotate to replace it)")
+    try:
+        paths = net.keygen(out, replace=args.rotate)
+    except FileExistsError as exc:
+        raise SystemExit(f"{exc}") from None
     for role, p in paths.items():
         print(f"{role:<12} {p}")
     if args.keys:
-        path = Path(args.out) / "sampling.keys"
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        os.write(fd, b"".join(secrets.token_bytes(KEY_BYTES) for _ in range(args.keys)))
-        os.close(fd)
-        print(f"{'sampling':<12} {path} ({args.keys} keys; alice and bob only)")
+        net.write_secret(key_path, b"".join(secrets.token_bytes(KEY_BYTES) for _ in range(args.keys)),
+                         replace=args.rotate)
+        print(f"{'sampling':<12} {key_path} ({args.keys} keys; alice and bob only)")
     return 0
 
 
@@ -2528,6 +2550,8 @@ def main(argv: list[str] | None = None) -> int:
     g = sub.add_parser("keygen", help="write per-role credential files (and optionally sampling keys)")
     g.add_argument("--out", required=True)
     g.add_argument("--keys", type=int, default=0, help="also write N sampling keys for alice and bob")
+    g.add_argument("--rotate", action="store_true",
+                   help="replace existing files (atomically, from fresh 0600 files); refused by default")
 
     args = ap.parse_args(argv)
     if hasattr(args, "key_epoch") and len(args.key_epoch.encode("utf-8")) > 255:

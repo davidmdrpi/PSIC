@@ -41,22 +41,65 @@ TAG_BYTES = 32
 # --------------------------------------------------------------------------
 
 
-def keygen(directory: str | Path) -> dict[str, Path]:
-    """Write `creds-<role>.json` (mode 0600) holding only that role's keys."""
+def write_secret(path: str | Path, data: bytes, *, replace: bool = False) -> Path:
+    """Write secret bytes to a file that is private (0600) from its first byte.
+
+    By default the file must not exist (O_EXCL), so a precreated, copied or
+    restored file with wider permissions is never reused, and a symlink is never
+    followed. With replace=True the bytes go to a fresh 0600 temporary file in
+    the same directory, which is fsynced and renamed over `path`: the rename
+    replaces a symlink itself, not its target, and an interrupted rotation leaves
+    either the old file or the new one, never a partial or permissive one.
+    """
+    path = Path(path)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    target = path.with_name(f".{path.name}.{secrets.token_hex(8)}.tmp") if replace else path
+    fd = os.open(target, flags, 0o600)
+    try:
+        os.fchmod(fd, 0o600)  # independent of umask and of how the file was created
+        view = memoryview(data)
+        while view:
+            view = view[os.write(fd, view):]
+        os.fsync(fd)
+    except BaseException:
+        os.close(fd)
+        os.unlink(target)
+        raise
+    os.close(fd)
+    if replace:
+        try:
+            os.replace(target, path)
+        except BaseException:
+            os.unlink(target)
+            raise
+    dir_fd = os.open(path.parent, os.O_RDONLY)
+    try:
+        os.fsync(dir_fd)
+    finally:
+        os.close(dir_fd)
+    return path
+
+
+def keygen(directory: str | Path, *, replace: bool = False) -> dict[str, Path]:
+    """Write `creds-<role>.json` (mode 0600) holding only that role's keys.
+
+    Existing credential files are refused unless replace=True (rotation); see
+    write_secret. The check runs before any file is written, so a refusal
+    leaves the directory unchanged.
+    """
     directory = Path(directory)
-    directory.mkdir(parents=True, exist_ok=True)
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    targets = {role: directory / f"creds-{role}.json" for role in CRED_ROLES}
+    present = [str(p) for p in targets.values() if os.path.lexists(p)]
+    if present and not replace:
+        raise FileExistsError(f"credentials already exist (rotate explicitly to replace): {', '.join(present)}")
     keys = {link: secrets.token_bytes(32) for link in LINKS}
     if len(set(keys.values())) != len(keys):
         raise RuntimeError("key collision")
-    paths = {}
-    for role in CRED_ROLES:
+    for role, path in targets.items():
         mine = {link: k.hex() for link, k in keys.items() if role in LINKS[link]}
-        path = directory / f"creds-{role}.json"
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w") as f:
-            json.dump({"role": role, "keys": mine}, f)
-        paths[role] = path
-    return paths
+        write_secret(path, json.dumps({"role": role, "keys": mine}).encode(), replace=replace)
+    return targets
 
 
 def require_creds(path: str | Path | None, role: str) -> dict[str, bytes]:
@@ -114,10 +157,23 @@ def tag(key: bytes, context: str, fields: dict) -> str:
     return hmac.new(key, _canonical(context, fields), hashlib.sha256).hexdigest()
 
 
-def verify(key: bytes | None, context: str, fields: dict, claimed: str | None) -> bool:
-    if key is None or not isinstance(claimed, str):
+_HEX = frozenset("0123456789abcdef")
+
+
+def verify(key: bytes | None, context: str, fields: dict, claimed: object) -> bool:
+    """True only for the canonical tag: exactly 64 lowercase hex digits.
+
+    Anything else (another type, length or alphabet, including non-ASCII text,
+    which hmac.compare_digest refuses with TypeError) is a normal rejection.
+    """
+    if key is None or not isinstance(claimed, str) or len(claimed) != 2 * TAG_BYTES:
         return False
-    return hmac.compare_digest(tag(key, context, fields), claimed)
+    if not _HEX.issuperset(claimed):  # the format is public; only the comparison must be constant-time
+        return False
+    try:
+        return hmac.compare_digest(tag(key, context, fields).encode(), claimed.encode("ascii"))
+    except (TypeError, ValueError):
+        return False
 
 
 # The sampling-key slot (and provisioning epoch) the round uses is bound into
@@ -138,11 +194,14 @@ def seal(msg: dict, key: bytes, context: str, fields: tuple[str, ...]) -> dict:
 
 
 def opens(msg: dict, key: bytes | None, context: str, fields: tuple[str, ...]) -> bool:
+    """Authenticate a control message; malformed input is rejected, never raised."""
+    if not isinstance(msg, dict):
+        return False
     try:
         bound = {f: msg[f] for f in fields}
-    except KeyError:
+        return verify(key, context, bound, msg.get("tag"))
+    except (KeyError, TypeError, ValueError):  # e.g. a field JSON cannot re-encode
         return False
-    return verify(key, context, bound, msg.get("tag"))
 
 
 # --------------------------------------------------------------------------

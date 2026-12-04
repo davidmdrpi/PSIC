@@ -256,6 +256,19 @@ class Authentication(unittest.TestCase):
         self.assertFalse(net.opens(dict(msg, key_mode="reuse"), key, "seed beacon->bob", net.SEED_FIELDS))
         self.assertFalse(net.matches_schedule(msg, 0, "lab", "reuse"))
 
+    def test_malformed_tags_are_rejected_not_raised(self):
+        key = secrets.token_bytes(32)
+        fields = dict(profile=3, round="11"*16, seed="22"*32, key_slot=0, key_epoch="lab", key_mode="one-use")
+        msg = net.seal(fields, key, "seed beacon->bob", net.SEED_FIELDS)
+        self.assertFalse(net.verify(bytes(32), "seed beacon->bob", {}, "\u00e9" * 32))  # the audit's reproduction
+        for bad in tb.MALFORMED_TAGS + (msg["tag"].upper(), "\ud800" * 64, b"00" * 32):
+            with self.subTest(tag=bad):
+                self.assertFalse(net.verify(key, "seed beacon->bob", fields, bad))
+                self.assertFalse(net.opens(dict(msg, tag=bad), key, "seed beacon->bob", net.SEED_FIELDS))
+        for junk in (None, [], "SEED", 7):
+            self.assertFalse(net.opens(junk, key, "seed beacon->bob", net.SEED_FIELDS))
+        self.assertTrue(net.opens(msg, key, "seed beacon->bob", net.SEED_FIELDS))
+
     def test_role_credentials_are_exclusive_and_distinct(self):
         with tempfile.TemporaryDirectory() as d:
             path = net.keygen(d)["bob"]
@@ -316,6 +329,98 @@ class Authentication(unittest.TestCase):
                 self.assertEqual(stat.S_IMODE(os.stat(p).st_mode), 0o600)
             # The coordinator relays the ciphertext but cannot forge one.
             self.assertNotIn("alice-bob", held["coordinator"])
+
+
+class SecretFiles(unittest.TestCase):
+    """Credentials and sampling keys are private from the first byte and never written through."""
+
+    @staticmethod
+    def mode(p) -> int:
+        return stat.S_IMODE(os.lstat(p).st_mode)
+
+    def test_existing_permissive_files_are_refused_and_unchanged(self):
+        with tempfile.TemporaryDirectory() as d:
+            old = Path(d, "creds-alice.json")
+            old.write_text("old")
+            old.chmod(0o644)
+            with self.assertRaises(FileExistsError):
+                net.keygen(d)
+            self.assertEqual((old.read_text(), self.mode(old)), ("old", 0o644))
+            self.assertEqual(sorted(os.listdir(d)), ["creds-alice.json"])  # refused before writing anything
+            keys = Path(d, "sampling.keys")
+            keys.write_bytes(b"x")
+            keys.chmod(0o644)
+            with self.assertRaises(FileExistsError):
+                net.write_secret(keys, bytes(48))
+            self.assertEqual((keys.read_bytes(), self.mode(keys)), (b"x", 0o644))
+
+    def test_symlinks_are_not_followed(self):
+        with tempfile.TemporaryDirectory() as d:
+            target = Path(d, "elsewhere")
+            target.write_bytes(b"keep")
+            target.chmod(0o644)
+            link = Path(d, "sampling.keys")
+            link.symlink_to(target)
+            with self.assertRaises(FileExistsError):
+                net.write_secret(link, bytes(48))
+            dangling = Path(d, "dangling")
+            dangling.symlink_to(Path(d, "missing"))
+            with self.assertRaises(FileExistsError):
+                net.write_secret(dangling, bytes(48))
+            self.assertFalse(Path(d, "missing").exists())
+            net.write_secret(link, bytes(48), replace=True)  # rotation replaces the link itself
+            self.assertFalse(link.is_symlink())
+            self.assertEqual((link.read_bytes(), self.mode(link)), (bytes(48), 0o600))
+            self.assertEqual((target.read_bytes(), self.mode(target)), (b"keep", 0o644))
+
+    def test_rotation_gives_fresh_private_files(self):
+        with tempfile.TemporaryDirectory() as d:
+            first = {r: p.read_bytes() for r, p in net.keygen(d).items()}
+            for p in Path(d).iterdir():
+                p.chmod(0o644)
+            paths = net.keygen(d, replace=True)
+            for role, p in paths.items():
+                self.assertEqual(self.mode(p), 0o600)
+                self.assertNotEqual(p.read_bytes(), first[role])
+                net.require_creds(p, role)
+            self.assertEqual(sorted(os.listdir(d)), sorted(p.name for p in paths.values()))
+
+    def test_interrupted_rotation_keeps_the_old_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d, "sampling.keys")
+            net.write_secret(path, b"old")
+            real_write = os.write
+
+            def fail_after_one_byte(fd, data):
+                real_write(fd, bytes(data[:1]))
+                raise OSError("disk full")
+
+            with patch.object(net.os, "write", fail_after_one_byte), self.assertRaises(OSError):
+                net.write_secret(path, bytes(48), replace=True)
+            self.assertEqual((path.read_bytes(), self.mode(path)), (b"old", 0o600))
+            self.assertEqual(os.listdir(d), ["sampling.keys"])  # no temporary file left behind
+            with patch.object(net.os, "replace", side_effect=OSError("rename failed")), self.assertRaises(OSError):
+                net.write_secret(path, bytes(48), replace=True)
+            self.assertEqual((path.read_bytes(), os.listdir(d)), (b"old", ["sampling.keys"]))
+
+    def test_keygen_command(self):
+        with tempfile.TemporaryDirectory() as d:
+            cmd = [sys.executable, str(SCRIPT), "keygen", "--out", d, "--keys", "2"]
+            self.assertEqual(subprocess.run(cmd, capture_output=True, timeout=60).returncode, 0)
+            keys = Path(d, "sampling.keys")
+            first = keys.read_bytes()
+            self.assertEqual((len(first), self.mode(keys)), (2 * tb.KEY_BYTES, 0o600))
+            keys.chmod(0o644)
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("--rotate", proc.stderr)
+            self.assertEqual((keys.read_bytes(), self.mode(keys)), (first, 0o644))
+            proc = subprocess.run(cmd + ["--rotate"], capture_output=True, timeout=60)
+            self.assertEqual(proc.returncode, 0)
+            self.assertEqual(self.mode(keys), 0o600)
+            self.assertNotEqual(keys.read_bytes(), first)
+            for p in Path(d).iterdir():
+                self.assertEqual(self.mode(p), 0o600, p.name)
 
 
 class LedgerTests(unittest.TestCase):
@@ -549,7 +654,7 @@ class EndToEnd(unittest.TestCase):
             self.assertEqual(r["broadcast"], v["broadcast_sha256"])
 
     def test_fault_scenarios_fail_closed(self):
-        for scenario in ("early-seed", "wrong-round-seed", "double-seed", "truncate", "bob-loss",
+        for scenario in ("early-seed", "wrong-round-seed", "double-seed", "malformed-seed-tag", "truncate", "bob-loss",
                          "replay", "restart-alice", "restart-bob-reject", "replay-frame", "overflow", "slot-mismatch"):
             for transport in ("multicast", "tcp"):
                 with self.subTest(scenario=scenario, transport=transport):

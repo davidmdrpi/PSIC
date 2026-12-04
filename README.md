@@ -193,9 +193,12 @@ trust.
 * `Problems`: exact NP verifiers for subset sum, LPN and graph isomorphism,
   plus a catalog with `catalog_all_conditional`.
 
-No `sorry` and no added axioms. The headline theorems depend on at most
-Lean's three standard axioms (`propext`, `Classical.choice`, `Quot.sound`),
-checked with `#print axioms`.
+No `sorry` and no added axioms. Every declaration in a `PSIC` module (not
+only the headline theorems) depends on at most Lean's three standard axioms
+(`propext`, `Classical.choice`, `Quot.sound`). CI enforces this with
+[`scripts/AxiomCheck.lean`](scripts/AxiomCheck.lean), because `lake build`
+alone accepts `sorry` (a warning) and `native_decide` (an extra axiom). The
+check includes canaries showing that it rejects both.
 
 ## Fourier methods
 

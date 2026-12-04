@@ -138,6 +138,42 @@ def verify_512_certificate() -> None:
         raise ArithmeticError("512-bit profile: total error")
 
 
+def verify_768_certificate() -> None:
+    """Check every hypothesis of PSIC.StratifiedKey768.stratified_extractsQ exactly.
+
+    ext_extractsQ with r = 48, c = 16, b = 1,024, l = 768, h = 523, m = 102,
+    tau = 2^949,870 (N - s - 130 for N = 10^6, s = 50,000), p1 = 2^-204,
+    t0 = 2^-133 and eps = 2^-130.
+    """
+    from fractions import Fraction
+
+    rows, columns, block_bits = PAD_768.rows, PAD_768.columns, 8 * PAD_768.block_bytes
+    heavy_bits, cutoff, output_bits = 523, 102, PAD_768.output_bits
+    broadcast_bits, storage_bits, tau_bits = 1_000_000, 50_000, 949_870
+    blocks = rows * columns
+    if (output_bits, blocks, tau_bits) != (768, 768, broadcast_bits - storage_bits - 130):
+        raise ArithmeticError("768-bit profile: layout")
+    # hF: fibres of the block map have 2^(N - r c b) points; hG: m heavy blocks, the rest free.
+    fibre_bits = broadcast_bits - blocks * block_bits
+    heavy_set_bits = cutoff * heavy_bits + (blocks - cutoff) * block_bits
+    if (fibre_bits, heavy_set_bits) != (213_568, 53_346 + 681_984):
+        raise ArithmeticError("768-bit profile: hF/hG exponents")
+    # hp1: C(rc, m) G F <= p1 tau, checked with the exact binomial coefficient.
+    if comb(blocks, cutoff) << (heavy_set_bits + fibre_bits + 204) > 1 << tau_bits:
+        raise ArithmeticError("768-bit profile: hp1")
+    # ht0sq: 2^l r^2 <= t0^2 2^(2h).
+    if (rows * rows) << (output_bits + 2 * 133) > 1 << (2 * heavy_bits):
+        raise ArithmeticError("768-bit profile: ht0sq")
+    # heps: p1 + r ((m-1)/((r-1) c))^(r-1) + t0 <= eps, in exact rationals.
+    total = (Fraction(1, 1 << 204) + rows * Fraction(cutoff - 1, (rows - 1) * columns) ** (rows - 1)
+             + Fraction(1, 1 << 133))
+    if total > Fraction(1, 1 << 130):
+        raise ArithmeticError("768-bit profile: total error")
+    # The 6,240-byte public seed holds the 49,919-bit Toeplitz seed and one unused bit.
+    if (PAD_768.seed_bits, (PAD_768.seed_bits + 7) // 8) != (rows * block_bits + output_bits - 1, 6_240):
+        raise ArithmeticError("768-bit profile: seed length")
+
+
 if __name__ == "__main__":
     verify_certificate()
     print("Written proof (780 pairs, 1/2 factor): three errors <= 2^-132.")
@@ -146,3 +182,5 @@ if __name__ == "__main__":
     print("Extracts error <= 2^-130. BSM advantage <= 2^-128.")
     verify_512_certificate()
     print("192-bit key / 512-bit pad: extractor error < 2^-130 and BSM advantage <= 2^-128.")
+    verify_768_certificate()
+    print("192-bit key / 768-bit pad (StratifiedKey768): every ext_extractsQ hypothesis holds; error <= 2^-130.")
