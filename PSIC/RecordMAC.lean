@@ -165,11 +165,11 @@ private theorem raw_sum (A : Attempt K 441) :
   norm_num at h ⊢
   linarith only [h]
 
-private theorem raw_bounded (a : Attempt K 441) (x m : Raw) :
+theorem raw_bounded (a : Attempt K 441) (x m : Raw) :
     0 ≤ rawWin a x m ∧ rawWin a x m ≤ 1 := by
   cases x <;> cases m <;> simp only [rawWin, wins] <;> (try split_ifs) <;> norm_num
 
-private theorem pad_sum (pack : Pad ≃ OTP × Raw × Raw) (A : OTP → Attempt K 441) :
+theorem pad_sum (pack : Pad ≃ OTP × Raw × Raw) (A : OTP → Attempt K 441) :
     (∑ v : Pad, rawWin (A (pack v).1) (pack v).2.1 (pack v).2.2) ≤
         2^768 * (441 / (2^127-1) : ℚ) := by
   rw [pack.sum_comp (fun w => rawWin (A w.1) w.2.1 w.2.2)]
@@ -179,7 +179,7 @@ private theorem pad_sum (pack : Pad ≃ OTP × Raw × Raw) (A : OTP → Attempt 
     Fintype.card_fin, nsmul_eq_mul]
   norm_num
 
-private theorem avg_bound {N L : ℕ} {S I J : Type*}
+theorem avg_bound {N L : ℕ} {S I J : Type*}
     [Fintype S] [DecidableEq S] [Fintype I] [Nonempty I] [Fintype J] [Nonempty J]
     (f : PSIC.BoundedStorageStat.Str N → S) (g : S → I → J → (Fin L → Bool) → ℚ)
     (B : ℚ) (h : ∀ s i j, ∑ v, g s i j v ≤ 2^L * B) : PSIC.KeyReuse.idealQ f g ≤ B := by

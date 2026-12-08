@@ -161,8 +161,10 @@ trust.
   advantage `≤ T · 2^{-128}`, so `2^{-108}` at `T = 2^20`. The general form
   (`reuse_advantage_le`) gives `2T(ε + |σ|τ/2^N)` for any extractor satisfying
   `ExtractsQ`. The proof uses hybrids that replace pads by uniform ones
-  front to back. Known plaintext is covered. Messages chosen adaptively
-  after seeing earlier ciphertexts are not yet covered.
+  front to back. Known plaintext is covered. This theorem fixes the message
+  sequences;
+  `ActiveRecord.active_confidentiality` below covers adaptive messages in an
+  active record game with a separate error budget.
 * `DeploymentProfile.profile_bsm` and `profile_reuse` (**deployment scale**):
   the stratified sampler for any broadcast length, storage bound and layout,
   under plain integer hypotheses. In the heavy-block count, the bits outside
@@ -187,6 +189,17 @@ trust.
   quantum memory remain open. Written proof, smoothing analysis and integer
   checks: [Quantum storage](docs/QUANTUM_STORAGE.md),
   `scripts/quantum_storage_bounds.py`.
+* `ActiveRecord.lifetime_integrity` and `active_confidentiality` (**active
+  record composition**): the 192-bit sampling key is reused across fresh
+  broadcasts, and storage, messages and one candidate per round may adapt to
+  earlier ciphertexts, candidates and verification feedback. With
+  `δ = 2^-129 + 441/(2^127−1)`, lifetime forged-acceptance probability is at most
+  `T·δ`, and adaptive message-pair advantage is at most `2T·δ`. A common ideal
+  receiver accepts only exact genuine digit/tag pairs. The final distinguisher
+  also receives the sampling key. This is a sequential game at the authenticated
+  digit-vector layer, assuming authentic broadcast/seed delivery and one check
+  per fresh pad; it does not verify the Python parser or persistent filesystem.
+  See [active record security](docs/ACTIVE_RECORD.md).
 * `Walsh.bent_flat` and `Walsh.parity_spike`: small Fourier spectra,
   checked by the kernel, showing the difference between a linear function
   (one spike that Fourier methods find) and a bent function (flat).
@@ -273,12 +286,17 @@ KEM over distinct families.
    storage is proved with qubit budgets (`QuantumStorage`). Deployment-scale
    profiles are proved for 1 TB – 1 EB adversaries (`DeploymentProfile`); the
    gate is now physical: fresh uniform broadcast at *S/f* bits per round
-   ([`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md)). Open: adaptively chosen messages, longer
-   pads per key, and the general averaging-sampler route in
+   ([`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md)). Adaptive messages with record
+   verification feedback are proved in [`ActiveRecord`](docs/ACTIVE_RECORD.md).
+   Open: longer pads per key, and the general averaging-sampler route in
    [`docs/KEY_EXPANSION.md`](docs/KEY_EXPANSION.md).
 3. Merkle puzzles and the Barak–Mahmoody quadratic-gap optimality result
    in the random-oracle model.
-4. One-time polynomial authentication for ciphertexts is implemented in the lab profile. Remaining work includes authenticating the broadcast and seed without HMAC, and bounding repeated active verification attempts.
+4. One-time polynomial authentication and sequential active composition with
+   verification feedback are proved for the lab record profile (`ActiveRecord`).
+   Remaining work includes authenticating the broadcast and seed without HMAC,
+   byte-parser refinement and persistent-ledger refinement. Multiple checks
+   under the same extracted MAC key are outside the proved game.
 5. Probability-level statements (uniform distributions via Mathlib) to
    replace the current counting-style statements.
 6. Spectral-flatness results: Parseval for `{0,1}^N` is now proved in
